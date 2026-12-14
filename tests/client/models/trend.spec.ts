@@ -4,7 +4,7 @@ import { createRoot, createSignal } from "solid-js"
 import type { SessionMessageInfo } from "@opencode/client"
 import type { Category } from "../../../src/shared/estimate.ts"
 import { CATEGORY_ORDER } from "../../../src/shared/estimate.ts"
-import type { StepRow, TokenStepRow, TokenTurnRow } from "../../../src/shared/report.ts"
+import type { EventRow, StepRow, TokenStepRow, TokenTurnRow } from "../../../src/shared/report.ts"
 import { createTrendModel } from "../../../src/client/models/trend.ts"
 import { NO_TREND_ROWS, type PanelView } from "../../../src/client/panelSupport.ts"
 
@@ -99,6 +99,7 @@ function setup(overrides: Record<string, unknown> = {}) {
   const [turnStepCounts, setTurnStepCounts] = createSignal<ReadonlyMap<number, number>>(new Map([[1, 3]]))
   const [steps, setSteps] = createSignal<StepRow[]>([step({ id: "a1" }), step({ id: "a2", turn: 2 }), step({ id: "a3", turn: 2 })])
   const [messageList, setMessageList] = createSignal<SessionMessageInfo[]>(messages)
+  const [eventList, setEventList] = createSignal<EventRow[]>([])
   const [trendMode, setTrendMode] = createSignal<"total" | "delta">("total")
   const [trendHover, setTrendHover] = createSignal<string | undefined>(undefined)
   const [trendWindow, setTrendWindow] = createSignal<{ from: number; to: number } | undefined>(undefined)
@@ -115,6 +116,7 @@ function setup(overrides: Record<string, unknown> = {}) {
     turnStepCounts,
     steps,
     messageList,
+    eventList,
     trendMode,
     trendHover,
     trendWindow,
@@ -137,6 +139,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       turnStepCounts: deps.turnStepCounts,
       steps: deps.steps,
       messages: deps.messageList,
+      events: deps.eventList,
       trendMode: deps.trendMode,
       trendHover: deps.trendHover,
       trendWindow: deps.trendWindow,
@@ -158,6 +161,7 @@ function setup(overrides: Record<string, unknown> = {}) {
       setTurnStepCounts,
       setSteps,
       setMessageList,
+      setEventList,
       setTrendMode,
       setTrendHover,
       setTrendWindow,
@@ -175,6 +179,98 @@ describe("createTrendModel", () => {
     assert.deepEqual(model.trendDeltas(), [])
     assert.deepEqual(model.trendCategories(), [])
     assert.deepEqual(model.trendLegend(), [])
+    dispose()
+  })
+
+  test("builds milestone flags for steps, turns and the overview ribbon", () => {
+    const { model, dispose, signals } = setup()
+    signals.setEventList([
+      { id: "e1", at: now, kind: "skill", turn: 2, step: 1, stepID: "a2", failed: false },
+    ])
+
+    assert.equal(model.trendMilestones().get("a2")?.lead, "skill")
+    signals.setTrendHover("a2")
+    assert.equal(model.trendActiveMilestones()?.lead, "skill")
+    assert.deepEqual(model.trendMilestoneKinds(), ["skill", "longest"])
+    const ribbon = model.trendRibbonMilestones()
+    assert.equal(ribbon.length, 2)
+    assert.ok(ribbon.some((item) => item.group.flags.some((flag) => flag.kind === "skill")))
+    assert.ok(ribbon.every((item) => item.x >= 0 && item.x <= 100))
+
+    signals.setGranularity("turn")
+    assert.equal(model.trendMilestones().get("turn:2")?.lead, "skill")
+    assert.equal(model.trendMilestones().has("a2"), false)
+    dispose()
+  })
+
+  test("buckets dense overview flags and keeps each marker on its step", () => {
+    const { model, dispose, signals } = setup()
+    const steps = Array.from({ length: 40 }, (_, index) =>
+      tokenStep({ id: `s${index}`, turn: 1, step: index + 1, at: now + index }),
+    )
+    const events = steps.map((step, index) => ({
+      id: `e${index}`,
+      at: now + index,
+      kind: "skill" as const,
+      turn: 1,
+      step: index + 1,
+      stepID: step.id,
+      failed: false,
+    }))
+    signals.setTokenSteps(steps)
+    signals.setEventList(events)
+
+    const ribbon = model.trendRibbonMilestones()
+    assert.equal(ribbon.length, 10)
+    for (const item of ribbon) {
+      const index = steps.findIndex((step) => step.id === item.rowID)
+      const marker = (index / (steps.length - 1)) * 100
+      // The icon sits exactly over the step it opens, so hover and click cannot drift.
+      assert.equal(item.x, marker)
+      assert.ok(index >= item.index && index <= item.to)
+    }
+    assert.equal(ribbon[0].index, 0)
+    assert.equal(ribbon[ribbon.length - 1].to, steps.length - 1)
+    const groups = model.trendMilestones()
+    for (const item of ribbon) {
+      const own = groups.get(item.rowID)
+      assert.ok(own?.flags.some((flag) => flag.kind === item.group.lead))
+    }
+    dispose()
+  })
+
+  test("leaves close overview markers for the width-aware layout to pack", () => {
+    const { model, dispose, signals } = setup()
+    const steps = Array.from({ length: 100 }, (_, index) =>
+      tokenStep({ id: `s${index}`, turn: 1, step: index + 1, at: now + index, duration: 0 }),
+    )
+    const flagged = [9, 12, 25, 35, 45, 55, 65, 75, 85, 95, 98]
+    const events = flagged.map((index) => ({
+      id: `e${index}`,
+      at: now + index,
+      kind: "skill" as const,
+      turn: 1,
+      step: index + 1,
+      stepID: steps[index].id,
+      failed: false,
+    }))
+    signals.setTokenSteps(steps)
+    signals.setEventList(events)
+
+    const ribbon = model.trendRibbonMilestones()
+    assert.equal(ribbon.length, 10)
+    assert.deepEqual(
+      ribbon.slice(0, 2).map((item) => [item.index, item.to, item.rowID]),
+      [
+        [0, 9, steps[9].id],
+        [10, 19, steps[12].id],
+      ],
+    )
+    for (const item of ribbon) {
+      const rep = steps.findIndex((step) => step.id === item.rowID)
+      assert.ok(Math.abs(item.x - (rep / 99) * 100) < 1e-9)
+      assert.ok(rep >= item.index && rep <= item.to)
+    }
     dispose()
   })
 

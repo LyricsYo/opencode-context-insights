@@ -196,7 +196,7 @@ export const NO_SESSION_INDEX: SessionIndex = {
   steps: [],
   scan: NO_TOKEN_SCAN,
   turnCount: 0,
-  eventCounts: { inject: 0, skill: 0, compaction: 0, model: 0, agent: 0, error: 0 },
+  eventCounts: { inject: 0, skill: 0, compaction: 0, model: 0, agent: 0, ask: 0, spawn: 0, error: 0 },
   eventTotal: 0,
 }
 export const NO_TOOL_SCAN: ReturnType<typeof buildToolScan> = { commands: [], files: [] }

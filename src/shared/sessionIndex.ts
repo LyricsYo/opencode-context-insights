@@ -8,7 +8,7 @@ import { measureAssistant, stepTimingRowOf, type StepTimingRow } from "./timing.
 import type { StepRow } from "./steps.ts"
 import { toolRowsOf, type TokenScan, type TokenStepRow, type ToolRow } from "./tokens.ts"
 import { userSurface } from "./surface.ts"
-import { addText, contentText, emptyCategories, excludedWaitOf, isQuestionTool, objectOf, questionWaitOf, skillToolOf, sumCategories, textOf, type JsonRecord } from "./reportInternal.ts"
+import { addText, contentText, emptyCategories, excludedWaitOf, isDelegationTool, isQuestionTool, objectOf, questionWaitOf, skillToolOf, sumCategories, textOf, type JsonRecord } from "./reportInternal.ts"
 import { attachmentTokensOfMessage } from "./messageImages.ts"
 
 export function buildTools(messages: readonly SessionMessageInfo[]): ToolRow[] {
@@ -50,6 +50,8 @@ export function buildSessionIndex(
     compaction: 0,
     model: 0,
     agent: 0,
+    ask: 0,
+    spawn: 0,
     error: 0,
   }
   let eventTotal = 0
@@ -185,6 +187,8 @@ export function buildSessionIndex(
           addText(byCategory, "skills", skill.text)
           countEvent("skill")
         } else {
+          if (isQuestionTool(part.name)) countEvent("ask")
+          else if (isDelegationTool(part.name)) countEvent("spawn")
           const error = objectOf(state.error)
           const output = contentText(state.content) || String(error?.message ?? "")
           byCategory.toolCalls += calls

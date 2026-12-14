@@ -1,5 +1,5 @@
 import type { Category } from "../shared/estimate.ts"
-import type { EventKind } from "../shared/report.ts"
+import type { EventKind, MilestoneKind } from "../shared/report.ts"
 
 export const CATEGORY_COLOR: Record<Category, string> = {
   system: "#5b8def",
@@ -19,6 +19,8 @@ export const EVENT_COLOR: Record<EventKind, string> = {
   compaction: "#d64545",
   model: "#5b8def",
   agent: "#0ea5a4",
+  ask: "#e07b39",
+  spawn: "#22a06b",
   error: "#d64545",
 }
 
@@ -28,7 +30,21 @@ export const EVENT_GLYPH: Record<EventKind, string> = {
   compaction: "✂",
   model: "⇄",
   agent: "◈",
+  ask: "?",
+  spawn: "↳",
   error: "!",
+}
+
+export const MILESTONE_COLOR: Record<MilestoneKind, string> = {
+  ...EVENT_COLOR,
+  longest: "#5b8def",
+  growth: "#0e9aa7",
+}
+
+export const MILESTONE_GLYPH: Record<MilestoneKind, string> = {
+  ...EVENT_GLYPH,
+  longest: "◷",
+  growth: "↗",
 }
 
 export const TREND_DURATION_COLOR = "#ec4899"

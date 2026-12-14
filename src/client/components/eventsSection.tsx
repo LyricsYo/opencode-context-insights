@@ -67,7 +67,11 @@ export function EventsSection(props: EventsSectionProps) {
                       at={eventAtOf(event)}
                       onClick={
                         event.stepID !== undefined &&
-                        (event.kind === "inject" || event.kind === "skill" || event.kind === "compaction")
+                        (event.kind === "inject" ||
+                          event.kind === "skill" ||
+                          event.kind === "compaction" ||
+                          event.kind === "ask" ||
+                          event.kind === "spawn")
                           ? () => focusEvent(event)
                           : undefined
                       }

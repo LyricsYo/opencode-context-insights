@@ -32,7 +32,7 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.1.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@0.2.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
 要求 **OpenCode 2.2.6 或更新版本**。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效；Web 版（浏览器里的 OpenCode）不会加载 GUI 部分，只看得到服务端 RPC。
 
@@ -135,6 +135,7 @@ pnpm build
 - 切换 **按步 / 按轮**、**总量 / 变化**；**耗时曲线**用高对比粉色线标在柱上，右侧刻度对应峰值（只算活跃耗时，不含等待回答）。
 - **自适应**按当前可见范围缩放柱子和坐标轴，滚动时跟随；**全览**把整个会话压成一条堆叠带。
 - 悬停突出输入 / 输出 / 缓存率并列出分类拆解；点击柱子固定到浏览器；悬停柱子或轮标签时下方浏览器实时预览该 step，并同步滚动耗时趋势。
+- **事件旗标**：压缩、技能、模型 / Agent 切换、提问、子 Agent、异常，以及每次压缩区间内最慢的一步和最大增长，落在对应 step 的柱顶；单根柱只画优先级最高的一个，同一步还有其他类型时角标显示 +N，悬停看全部。普通视图和全览都用虚线把旗标连到对应的柱子 / ribbon。**全览**模式按面板宽度把相邻或过密的旗标折叠成一排可点的旗标带，空间够时一个标记并列最多 3 个旗标，超出上限的类型用 +N 角标提示；图标始终对准它定位的 step。悬停 ribbon 会预览所属桶的范围；悬停或选中一个桶会高亮它在 ribbon 上的范围，详情显示代表 step 与桶级汇总，旗标的 tooltip 是结构化浮层：合并桶只列类型、数量和指标，单步还会给出前几条事件名，并附定位提示。note 行的 ‹ › 按钮逐个旗标 step 跳转，不受全览合并影响；点击里程碑图例的类型可以只看该类型，再点一次恢复，过滤同时作用于柱顶、全览、tooltip 和详情，note 行会显示当前过滤并可一键清除；全览旗标带只保留一个 Tab 停靠点，用 ← / → 和 Home / End 移动。普通柱图同样只有一个 Tab 停靠点，方向键在柱子间移动并自动横向滚动，Enter / Space 选中。悬停 tooltip 立即出现，滚动或窗口变化时自动收起；合并桶最多列 5 种类型，其余显示 +N。选中 step 后，详情里逐条说明每个旗标对应的具体事件。
 - 图下三行 Step brief：**用户 / 新增 / 回复**，固定行高、超出裁剪，点任一行跳到对应上下文。
 
 [![上下文趋势](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)

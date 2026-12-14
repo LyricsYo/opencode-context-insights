@@ -61,6 +61,115 @@ describe("buildEvents", () => {
     assert.equal(error.failed, true)
   })
 
+  test("records question and subagent tool calls as ask and spawn events", () => {
+    const messages = [
+      { id: "u1", type: "user", text: "go", time: { created: at(1) } },
+      assistant(100, 10, {
+        id: "a1",
+        time: { created: at(2), completed: at(3) },
+        content: [
+          {
+            type: "tool",
+            id: "q1",
+            name: "question",
+            time: { created: at(2) },
+            state: {
+              status: "completed",
+              input: { questions: [{ question: "Ship it?" }, { question: "Which branch?" }] },
+              content: [],
+            },
+          },
+          {
+            type: "tool",
+            id: "s1",
+            name: "subagent",
+            time: { created: at(3) },
+            state: { status: "completed", input: { description: "Scan tests", prompt: "Look at tests" }, content: [] },
+          },
+          {
+            type: "tool",
+            id: "q2",
+            name: "question",
+            time: { created: at(3) },
+            state: { status: "completed", input: { question: "Single?" }, content: [] },
+          },
+        ],
+      }),
+      assistant(120, 5, { id: "a2", time: { created: at(4), completed: at(5) }, content: [] }),
+    ] as SessionMessageInfo[]
+
+    const rows = buildEvents(messages)
+    const ask = rows.find((row) => row.id === "q1")!
+    assert.equal(ask.id, "q1")
+    assert.equal(ask.name, "Ship it?")
+    assert.equal(ask.detail, "Which branch?")
+    assert.equal(ask.count, 2)
+    assert.equal(ask.toolName, "question")
+    assert.equal(ask.turn, 1)
+    assert.equal(ask.step, 2)
+    assert.equal(ask.stepID, "a2")
+    assert.equal(ask.failed, false)
+
+    assert.equal(rows.find((row) => row.id === "q2")?.name, "Single?")
+
+    const spawn = rows.find((row) => row.kind === "spawn")!
+    assert.equal(spawn.id, "s1")
+    assert.equal(spawn.name, "Scan tests")
+    assert.equal(spawn.detail, "Look at tests")
+    assert.equal(spawn.toolName, "subagent")
+    assert.equal(spawn.stepID, "a2")
+    assert.equal(spawn.failed, false)
+  })
+
+  test("falls back through question headers and subagent fields", () => {
+    const messages = [
+      { id: "u1", type: "user", text: "go", time: { created: at(1) } },
+      assistant(100, 10, {
+        id: "a1",
+        time: { created: at(2), completed: at(3) },
+        content: [
+          {
+            type: "tool",
+            id: "q1",
+            name: "question",
+            time: { created: at(2) },
+            state: { status: "completed", input: { questions: [{ header: "Header only" }] }, content: [] },
+          },
+          {
+            type: "tool",
+            id: "q2",
+            name: "question",
+            time: { created: at(2) },
+            state: { status: "completed", input: { questions: [{}] }, content: [] },
+          },
+          {
+            type: "tool",
+            id: "s1",
+            name: "subagent",
+            time: { created: at(3) },
+            state: { status: "completed", input: { agent: "build" }, content: [] },
+          },
+          {
+            type: "tool",
+            id: "s2",
+            name: "subagent",
+            time: { created: at(3) },
+            state: { status: "completed", input: { prompt: 42 }, content: [] },
+          },
+        ],
+      }),
+      assistant(120, 5, { id: "a2", time: { created: at(4), completed: at(5) }, content: [] }),
+    ] as SessionMessageInfo[]
+
+    const rows = buildEvents(messages)
+    assert.equal(rows.find((row) => row.id === "q1")?.name, "Header only")
+    assert.equal(rows.find((row) => row.id === "q2")?.name, "question")
+    assert.equal(rows.find((row) => row.id === "s1")?.name, "build")
+    assert.equal(rows.find((row) => row.id === "s1")?.detail, undefined)
+    assert.equal(rows.find((row) => row.id === "s2")?.name, "subagent")
+    assert.equal(rows.find((row) => row.id === "s2")?.detail, undefined)
+  })
+
   test("turns skill tool calls into skill injections", () => {
     const messages = [
       { id: "u1", type: "user", text: "use skill", time: { created: at(1) } },

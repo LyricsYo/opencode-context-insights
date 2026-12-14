@@ -64,7 +64,7 @@ describe("panelMemoryOf", () => {
     assert.equal(memory.sections.size, 0)
     assert.deepEqual(memory.ui, defaultPanelUi())
     assert.equal(memory.ui.eventLimit, 50)
-    assert.deepEqual(memory.ui.eventKinds, ["inject", "skill", "compaction", "model", "agent", "error"])
+    assert.deepEqual(memory.ui.eventKinds, ["inject", "skill", "compaction", "model", "agent", "ask", "spawn", "error"])
   })
 
   test("returns the same memory and keeps the newest 32 sessions", () => {

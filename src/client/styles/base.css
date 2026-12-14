@@ -145,6 +145,53 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.opencode-context-panel button.oc-legend-pick {
+  justify-self: start;
+  max-width: 100%;
+  background: none;
+  border: 0;
+  padding: 1px 4px;
+  margin: -1px 0;
+  border-radius: 5px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  transition: background 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+}
+.opencode-context-panel button.oc-legend-pick:hover {
+  background: color-mix(in srgb, currentColor 7%, transparent);
+}
+.opencode-context-panel button.oc-legend-pick:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--oc-legend-color, currentColor) 70%, transparent);
+}
+.opencode-context-panel .oc-legend-filtering button.oc-legend-pick[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--oc-legend-color, currentColor) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--oc-legend-color, currentColor) 38%, transparent);
+}
+.opencode-context-panel button.oc-legend-pick[aria-pressed="false"] {
+  opacity: 0.32;
+}
+.opencode-context-panel button.oc-legend-pick[aria-pressed="false"]:hover {
+  opacity: 0.55;
+}
+.opencode-context-panel button.oc-legend-reset {
+  opacity: 0.7;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+}
+.opencode-context-panel button.oc-legend-reset:hover {
+  opacity: 1;
+}
+.opencode-context-panel .oc-legend-reset-mark {
+  font-size: 12px;
+  line-height: 1;
+  opacity: 0.7;
+}
+@media (prefers-reduced-motion: reduce) {
+  .opencode-context-panel button.oc-legend-pick {
+    transition: none;
+  }
+}
 .opencode-context-panel .oc-legend-value {
   margin-left: auto;
   opacity: 0.5;

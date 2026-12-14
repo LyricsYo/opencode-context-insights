@@ -60,6 +60,8 @@ describe("EventsSection", () => {
       "compaction0",
       "model0",
       "agent0",
+      "question0",
+      "subagent0",
       "error0",
     ])
     click(filters[2])
