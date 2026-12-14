@@ -1,6 +1,6 @@
 import { createSignal, type Accessor } from "solid-js"
 import { CATEGORY_ORDER, type Category } from "../../../src/shared/estimate.ts"
-import type { StepBrief, StepBriefEntry, StepRow } from "../../../src/shared/report.ts"
+import type { MilestoneGroup, MilestoneKind, StepBrief, StepBriefEntry, StepRow } from "../../../src/shared/report.ts"
 import { TREND_BAR, TREND_GAP } from "../../../src/client/styleMetrics.ts"
 
 export function zeroDelta(): Record<Category, number> {
@@ -40,6 +40,19 @@ export function trendRow(patch: Partial<TrendRowLike> = {}): TrendRowLike {
     afterCompaction: false,
     ...patch,
   }
+}
+
+export function milestone(
+  rowID: string,
+  kind: MilestoneKind,
+  count = 1,
+  value?: number,
+): MilestoneGroup {
+  return { rowID, flags: [{ kind, count, ...(value === undefined ? {} : { value }) }], lead: kind, total: count }
+}
+
+export function milestoneMap(...groups: MilestoneGroup[]): ReadonlyMap<string, MilestoneGroup> {
+  return new Map(groups.map((group) => [group.rowID, group]))
 }
 
 export function stepRow(patch: Partial<StepRow> = {}): StepRow {
@@ -209,6 +222,9 @@ export interface TrendFixtureOptions {
   ribbon?: { polygons: Array<{ category: Category; points: string }>; max: number }
   brief?: StepBrief
   hover?: Accessor<string | undefined>
+  milestones?: ReadonlyMap<string, MilestoneGroup>
+  milestoneKinds?: MilestoneKind[]
+  ribbonMilestones?: Array<{ index: number; to: number; rowID: string; x: number; group: MilestoneGroup }>
 }
 
 /** The accessors TrendSection reads from createTrendModel, over plain fixture rows. */
@@ -264,6 +280,10 @@ export function makeTrendFixture(options: TrendFixtureOptions = {}) {
     trendAxisLabels: () => options.axisLabels ?? ["100", "75", "50", "25", "0"],
     trendRibbonAxisLabels: () => options.ribbonAxisLabels ?? ["100", "75", "50", "25", "0"],
     trendRibbon: () => options.ribbon ?? { polygons: [], max: 1 },
+    trendMilestones: () => options.milestones ?? new Map(),
+    trendActiveMilestones: () => options.milestones?.get(active()?.id),
+    trendMilestoneKinds: () => options.milestoneKinds ?? [],
+    trendRibbonMilestones: () => options.ribbonMilestones ?? [],
   }
 }
 

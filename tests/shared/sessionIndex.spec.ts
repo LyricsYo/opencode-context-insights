@@ -42,7 +42,16 @@ describe("buildSessionIndex", () => {
     assert.equal(index.turnCount, 1)
 
     const events = buildEvents(messages)
-    const counts: Record<string, number> = { inject: 0, skill: 0, compaction: 0, model: 0, agent: 0, error: 0 }
+    const counts: Record<string, number> = {
+      inject: 0,
+      skill: 0,
+      compaction: 0,
+      model: 0,
+      agent: 0,
+      ask: 0,
+      spawn: 0,
+      error: 0,
+    }
     for (const event of events) counts[event.kind] += 1
     assert.equal(index.eventTotal, events.length)
     assert.deepEqual(index.eventCounts, counts)

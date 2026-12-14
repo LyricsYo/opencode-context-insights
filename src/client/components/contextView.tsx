@@ -283,7 +283,7 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
   })
   const trendModel = createTrendModel({
     ctx, view, granularity, browserFlat, browserOpen, selectedID, selectedStep,
-    tokenSteps, tokenTurns, turnStepCounts, steps, messages,
+    tokenSteps, tokenTurns, turnStepCounts, steps, messages, events,
     trendMode, trendHover, trendWindow, trendAdaptive,
   })
   const { trendRows, trendSelected, clearBriefCache } = trendModel
@@ -491,6 +491,9 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
       return [event.name, event.detail].filter((part) => part !== undefined && part !== "").join(" · ")
     }
     if (event.kind === "skill") return event.name as string
+    if (event.kind === "ask" || event.kind === "spawn") {
+      return [event.name, event.detail].filter((part) => part !== undefined && part !== "").join(" · ")
+    }
     if (event.kind === "model") return ctx.t("ev.model", { from: event.from ?? "?", to: event.to ?? "?" })
     if (event.kind === "agent") return ctx.t("ev.agent", { from: event.from ?? "?", to: event.to ?? "?" })
     return event.status === "interrupted" ? ctx.t("ev.interrupted") : (event.error ?? ctx.t("ev.failed"))
@@ -587,8 +590,14 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     setTimingHover(undefined)
     setTrendPreview(undefined)
     setBrowserFlat(false)
-    setBrowserOpen(event.kind === "skill" ? "skills" : "injected")
-    setBrowserRowQuery(event.kind === "compaction" ? "" : (event.name as string))
+    setBrowserOpen(
+      event.kind === "skill"
+        ? "skills"
+        : event.kind === "ask" || event.kind === "spawn"
+          ? "toolResults"
+          : "injected",
+    )
+    setBrowserRowQuery(event.kind === "compaction" ? "" : (event.toolName ?? event.name)!)
     setBrowserLive(false)
     setSelected(event.stepID as string)
     setBrowserFocus(event.id)

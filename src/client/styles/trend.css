@@ -72,6 +72,10 @@
   cursor: pointer;
   flex-shrink: 0;
 }
+.opencode-context-panel .oc-trend-bar:focus-visible {
+  outline: 1px solid color-mix(in srgb, currentColor 65%, transparent);
+  outline-offset: 2px;
+}
 .opencode-context-panel .oc-trend-bar-stack {
   display: flex;
   flex-direction: column-reverse;
@@ -162,6 +166,46 @@
   flex-wrap: wrap;
   gap: 2px 8px;
 }
+.opencode-context-panel .oc-trend-flag-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+.opencode-context-panel .oc-trend-flag-nav .oc-segment-btn {
+  padding: 0 6px;
+  font-size: 13px;
+  line-height: 1.2;
+  opacity: 0.8;
+}
+.opencode-context-panel .oc-trend-flag-nav .oc-segment-btn:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+.opencode-context-panel .oc-trend-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.opencode-context-panel .oc-trend-filter-clear {
+  background: none;
+  border: 0;
+  padding: 0 2px;
+  color: inherit;
+  font: inherit;
+  line-height: 1;
+  opacity: 0.6;
+}
+.opencode-context-panel .oc-trend-filter-clear:hover {
+  opacity: 1;
+}
+.opencode-context-panel .oc-trend-filter-note {
+  font-size: 11px;
+  margin-top: 2px;
+}
 .opencode-context-panel .oc-trend-caption {
   font-size: 11px;
 }
@@ -201,6 +245,217 @@
   font-size: 10px;
   opacity: 0.55;
 }
+.opencode-context-panel .oc-trend-canvas-flags {
+  padding-top: 20px;
+}
+.opencode-context-panel .oc-trend-canvas-flags .oc-trend-grid {
+  top: 20px;
+}
+.opencode-context-panel .oc-trend-canvas-flags .oc-trend-overlay {
+  top: 20px;
+}
+.opencode-context-panel .oc-trend-axis-flags {
+  margin-top: 20px;
+}
+.opencode-context-panel .oc-trend-detail-flags {
+  height: 152px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.opencode-context-panel .oc-trend-flags {
+  position: absolute;
+  top: -19px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.opencode-context-panel .oc-trend-flag-pole {
+  position: absolute;
+  /* The flag cell is 17px tall at top: -19px, so its bottom edge is at -2px. */
+  top: -2px;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: repeating-linear-gradient(to bottom, currentColor 0 3px, transparent 3px 5px);
+  opacity: 0.35;
+  pointer-events: none;
+}
+.opencode-context-panel .oc-trend-flag-foot {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: currentColor;
+  transform: translateX(-50%);
+  opacity: 0.75;
+  pointer-events: none;
+}
+.opencode-context-panel .oc-trend-bar-active .oc-trend-flag-pole {
+  opacity: 0.75;
+}
+.opencode-context-panel .oc-trend-bar-active .oc-trend-flag-foot {
+  opacity: 1;
+}
+.opencode-context-panel .oc-legend-glyph,
+.opencode-context-panel .oc-milestone-glyph {
+  width: 12px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1;
+}
+.opencode-context-panel .oc-trend-milestones {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.opencode-context-panel .oc-milestone-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+}
+.opencode-context-panel .oc-milestone-kind {
+  flex-shrink: 0;
+  opacity: 0.65;
+}
+.opencode-context-panel .oc-milestone-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.85;
+}
+.opencode-context-panel .oc-milestone-count {
+  flex-shrink: 0;
+  opacity: 0.55;
+}
+.opencode-context-panel .oc-trend-ribbon-main {
+  flex: 1;
+  min-width: 0;
+}
+.opencode-context-panel .oc-trend-ribbon-band {
+  position: relative;
+  height: 24px;
+}
+.opencode-context-panel .oc-ribbon-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  color: var(--oc-flag-color);
+  pointer-events: none;
+  transition: left 140ms ease;
+}
+.opencode-context-panel .oc-ribbon-flag {
+  all: unset;
+  position: absolute;
+  top: 3px;
+  left: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  box-sizing: border-box;
+  height: 17px;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.opencode-context-panel .oc-ribbon-mark-start .oc-ribbon-flag {
+  transform: none;
+}
+.opencode-context-panel .oc-ribbon-mark-end .oc-ribbon-flag {
+  transform: translateX(-100%);
+}
+/* Shared cell style: overview markers and the normal chart's bar-top flag. */
+.opencode-context-panel .oc-ribbon-flag-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 17px;
+  height: 17px;
+  padding: 0 4px 0 1px;
+  border: 1px solid color-mix(in srgb, var(--oc-flag-color) 55%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--oc-flag-color) 14%, transparent);
+  color: var(--oc-flag-color);
+  font-size: 10px;
+  line-height: 1;
+}
+.opencode-context-panel .oc-ribbon-mark-preview .oc-ribbon-flag-item {
+  border-color: color-mix(in srgb, var(--oc-flag-color) 70%, transparent);
+  background: color-mix(in srgb, var(--oc-flag-color) 20%, transparent);
+}
+.opencode-context-panel .oc-ribbon-flag:hover .oc-ribbon-flag-item,
+.opencode-context-panel .oc-ribbon-flag:focus-visible .oc-ribbon-flag-item,
+.opencode-context-panel .oc-trend-flags:hover .oc-ribbon-flag-item,
+.opencode-context-panel .oc-trend-bar-active .oc-trend-flags .oc-ribbon-flag-item {
+  border-color: var(--oc-flag-color);
+  background: color-mix(in srgb, var(--oc-flag-color) 26%, transparent);
+}
+.opencode-context-panel .oc-ribbon-flag:focus-visible {
+  outline: none;
+}
+.opencode-context-panel .oc-ribbon-flag:focus-visible .oc-ribbon-flag-item {
+  outline: 2px solid color-mix(in srgb, var(--oc-flag-color) 75%, transparent);
+  outline-offset: 1px;
+}
+.opencode-context-panel .oc-ribbon-flag-selected .oc-ribbon-flag-item,
+.opencode-context-panel .oc-trend-flags-selected .oc-ribbon-flag-item {
+  border-color: var(--oc-flag-color);
+  background: color-mix(in srgb, var(--oc-flag-color) 30%, transparent);
+  box-shadow: 0 0 0 1px var(--oc-flag-color);
+}
+.opencode-context-panel .oc-ribbon-flag-glyph {
+  line-height: 1;
+}
+.opencode-context-panel .oc-ribbon-flag-count {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  max-width: 8px;
+  overflow: hidden;
+  font-size: 7px;
+  line-height: 1;
+  font-weight: 700;
+  opacity: 0.9;
+}
+.opencode-context-panel .oc-ribbon-flag-more-corner {
+  top: 0;
+  bottom: auto;
+  font-size: 6px;
+}
+.opencode-context-panel .oc-ribbon-pole {
+  position: absolute;
+  top: 20px;
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  transform: translateX(-0.5px);
+  background: var(--oc-flag-color);
+  opacity: 0.35;
+}
+.opencode-context-panel .oc-ribbon-mark-active .oc-ribbon-pole {
+  opacity: 0.8;
+}
+@media (prefers-reduced-motion: reduce) {
+  .opencode-context-panel .oc-ribbon-mark {
+    transition: none;
+  }
+}
+.opencode-context-panel .oc-trend-axis-ribbon {
+  margin-top: 24px;
+}
 .opencode-context-panel .oc-trend-chart-up {
   position: absolute;
   left: 0;
@@ -231,4 +486,72 @@
   left: 0;
   pointer-events: none;
   overflow: visible;
+}
+/* Rendered in a portal, outside the panel, so the tooltip escapes the chart's overflow. */
+.oc-flag-tip {
+  position: fixed;
+  z-index: 1000;
+  transform: translate(-50%, calc(-100% - 6px));
+  max-width: 280px;
+  min-width: 150px;
+  padding: 7px 9px 6px;
+  border: 1px solid var(--border-base, #34343a);
+  border-radius: 7px;
+  box-sizing: border-box;
+  background: var(--surface-raised-stronger-non-alpha, #1b1b1e);
+  color: var(--text-strong, #f2f2f3);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  font-size: 11px;
+  line-height: 1.4;
+  pointer-events: none;
+}
+.oc-flag-tip-below {
+  transform: translate(-50%, 6px);
+}
+.oc-flag-tip-head {
+  font-weight: 600;
+}
+.oc-flag-tip-meta {
+  margin-top: 1px;
+  font-size: 10px;
+  opacity: 0.55;
+}
+.oc-flag-tip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 5px;
+  margin-top: 4px;
+}
+.oc-flag-tip-glyph {
+  width: 12px;
+  flex-shrink: 0;
+  text-align: center;
+}
+.oc-flag-tip-label {
+  font-weight: 600;
+}
+.oc-flag-tip-count {
+  opacity: 0.7;
+  font-variant-numeric: tabular-nums;
+}
+.oc-flag-tip-detail {
+  display: -webkit-box;
+  flex-basis: 100%;
+  margin-left: 17px;
+  opacity: 0.65;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.oc-flag-tip-more {
+  margin-top: 4px;
+  font-size: 10px;
+  opacity: 0.55;
+}
+.oc-flag-tip-foot {
+  margin-top: 5px;
+  font-size: 10px;
+  opacity: 0.45;
 }

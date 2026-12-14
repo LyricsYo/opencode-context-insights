@@ -2,17 +2,20 @@ import assert from "node:assert/strict"
 import { describe, test } from "vitest"
 import type { TrendSectionProps } from "../../../src/client/components/trendSection.tsx"
 import { TrendSection } from "../../../src/client/components/trendSection.tsx"
-import type { StepRow } from "../../../src/shared/report.ts"
+import type { MilestoneGroup, StepRow } from "../../../src/shared/report.ts"
 import { TREND_GAP, TREND_HEIGHT, TREND_PITCH } from "../../../src/client/styleMetrics.ts"
 import {
   brief,
   briefEntry,
   makeTrendFixture,
   makeTrendUi,
+  milestone,
+  milestoneMap,
   stepRow,
   trendRow,
   zeroDelta,
   type TrendFixtureOptions,
+  type TrendRowLike,
 } from "../helpers/trendUi.ts"
 import { mount } from "../helpers/mount.tsx"
 
@@ -55,6 +58,7 @@ function button(container: HTMLElement, label: string): HTMLButtonElement {
 function click(node: Element): void {
   node.dispatchEvent(new MouseEvent("click", { bubbles: true }))
 }
+
 
 describe("TrendSection", () => {
   test("renders the empty state and the missing-snapshot warning", () => {
@@ -110,6 +114,93 @@ describe("TrendSection", () => {
     assert.equal(chips[1].querySelector(".oc-chip-name")?.textContent, "Tool Schemas")
     assert.match(chips[1].textContent ?? "", /17%/)
     assert.match(container.querySelector(".oc-text-warn")?.textContent ?? "", /1 steps lack/)
+    dispose()
+  })
+
+  test("draws milestone flags on the bar, in the active detail and in the legend", () => {
+    const rows = [trendRow({ id: "a1" }), trendRow({ id: "a2", turn: 2 })]
+    const group = milestone("a2", "skill", 2)
+    const { container, calls, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      milestoneKinds: ["skill"],
+    })
+
+    const flags = [...container.querySelectorAll<HTMLElement>(".oc-trend-flags")]
+    assert.equal(flags.length, 1)
+    assert.equal(flags[0].querySelector(".oc-ribbon-flag-item")?.getAttribute("data-kind"), "skill")
+    assert.equal(flags[0].querySelector(".oc-ribbon-flag-count")?.textContent, "2")
+    assert.equal(flags[0].querySelector(".oc-ribbon-flag-more"), null)
+    assert.equal(flags[0].getAttribute("title"), null)
+    flags[0].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.equal(calls.hoverTrendRow.at(-1), "a2")
+    const tip = document.querySelector(".oc-flag-tip")
+    assert.ok(tip)
+    assert.ok(tip.classList.contains("oc-flag-tip-below"))
+    assert.match(tip.textContent ?? "", /T2 S1/)
+    assert.match(tip.textContent ?? "", /skill/)
+    assert.match(tip.textContent ?? "", /×2/)
+    assert.match(tip.textContent ?? "", /click to locate this step/)
+    flags[0].dispatchEvent(new MouseEvent("click", { bubbles: true }))
+    assert.equal(calls.selectStep.at(-1), "a2")
+
+    const rowsOut = [...container.querySelectorAll(".oc-trend-milestones .oc-milestone-row")]
+    assert.equal(rowsOut.length, 1)
+    assert.match(rowsOut[0].textContent ?? "", /skill×2/)
+
+    const legend = [...container.querySelectorAll(".oc-legend")].find((node) =>
+      node.textContent?.includes("Timeline flags"),
+    )
+    assert.ok(legend)
+    assert.match(legend?.textContent ?? "", /skill/)
+    dispose()
+  })
+
+  test("keeps one bar tab stop and moves it with arrows", () => {
+    const rows = [
+      trendRow({ id: "z1", turn: 1, step: 1 }),
+      trendRow({ id: "z2", turn: 2, step: 1 }),
+      trendRow({ id: "z3", turn: 3, step: 1 }),
+    ]
+    const { container, dispose } = setup({ rows })
+
+    const bars = [...container.querySelectorAll<HTMLElement>(".oc-trend-bar")]
+    assert.deepEqual(bars.map((bar) => bar.tabIndex), [0, -1, -1])
+    bars[0].focus()
+    bars[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    assert.equal(document.activeElement, bars[1])
+    assert.deepEqual(bars.map((bar) => bar.tabIndex), [-1, 0, -1])
+    bars[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }))
+    assert.equal(document.activeElement, bars[2])
+    bars[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }))
+    assert.equal(document.activeElement, bars[0])
+    bars[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+    assert.equal(document.activeElement, bars[0])
+    dispose()
+  })
+
+  test("describes every flag of the selected step", () => {
+    const rows = [trendRow({ id: "a1" }), trendRow({ id: "a2", turn: 2 })]
+    const group = {
+      rowID: "a2",
+      lead: "ask" as const,
+      total: 1,
+      flags: [
+        {
+          kind: "ask" as const,
+          count: 1,
+          events: [
+            { id: "q1", at: 0, kind: "ask" as const, name: "Ship it?", detail: "Which branch?", failed: false },
+          ],
+        },
+      ],
+    }
+    const { container, dispose } = setup({ rows, milestones: milestoneMap(group) })
+
+    const row = container.querySelector(".oc-milestone-row")!
+    assert.match(row.textContent ?? "", /question/)
+    assert.match(row.textContent ?? "", /Ship it\? · Which branch\?/)
+    assert.equal(row.getAttribute("title"), "question: Ship it? · Which branch?")
     dispose()
   })
 
@@ -297,15 +388,19 @@ describe("TrendSection", () => {
     dispose()
   })
 
-  test("renders the overview ribbon, marker, compaction lines and pointer events", () => {
+  test("renders the overview ribbon, marker, milestone flags and pointer events", () => {
     const rows = [
       trendRow({ id: "o1", turn: 1, step: 1 }),
       trendRow({ id: "o2", turn: 2, step: 1, total: 240, afterCompaction: true }),
     ]
+    const compaction = milestone("o2", "compaction", 111)
     const { container, ui, calls, dispose } = setup({
       rows,
+      selected: rows[1],
       legend: [],
       marker: 500,
+      milestones: milestoneMap(compaction),
+      ribbonMilestones: [{ index: 1, to: 1, rowID: "o2", x: 95, group: compaction }],
       ribbon: {
         polygons: [
           { category: "system", points: "0,0 1,1 2,2" },
@@ -333,8 +428,32 @@ describe("TrendSection", () => {
 
     const marker = svg.querySelector('line[opacity="0.4"]')!
     assert.equal(marker.getAttribute("x1"), "500")
-    const compaction = svg.querySelector('line[stroke="#c9a227"]')!
-    assert.equal(compaction.getAttribute("x1"), "1000")
+    const mark = container.querySelector<HTMLElement>(".oc-ribbon-mark")!
+    assert.equal(mark.style.left, "95%")
+    const flag = container.querySelector<HTMLButtonElement>(".oc-ribbon-flag")!
+    assert.ok(flag)
+    const label = flag.getAttribute("aria-label") ?? ""
+    assert.match(label, /T2 S1/)
+    assert.match(label, /compaction ×111/)
+    assert.match(label, /click to locate this step/)
+    assert.equal(flag.getAttribute("title"), null)
+    assert.equal(flag.textContent, "✂9+")
+    assert.ok(flag.classList.contains("oc-ribbon-flag-selected"))
+    assert.equal(flag.getAttribute("aria-current"), "true")
+    flag.dispatchEvent(new MouseEvent("mouseenter"))
+    assert.equal(calls.hoverTrendRow.at(-1), "o2")
+    const tip = document.querySelector(".oc-flag-tip")
+    assert.ok(tip)
+    assert.match(tip.textContent ?? "", /T2 S1/)
+    assert.match(tip.textContent ?? "", /compaction/)
+    assert.match(tip.textContent ?? "", /×111/)
+    assert.match(tip.textContent ?? "", /click to locate this step/)
+    container.querySelector(".oc-trend-ribbon-band")?.dispatchEvent(new MouseEvent("mouseleave"))
+    assert.equal(document.querySelector(".oc-flag-tip"), null)
+    flag.dispatchEvent(new MouseEvent("mouseenter"))
+    click(flag)
+    assert.equal(calls.selectStep.at(-1), "o2")
+    assert.equal(svg.querySelectorAll("g.oc-trend-ribbon-flag").length, 0)
     assert.equal(svg.querySelectorAll('line[stroke="currentColor"][opacity="0.15"]').length, 4)
 
     svg.dispatchEvent(new MouseEvent("mousemove", { clientX: 1, bubbles: true }))
@@ -351,15 +470,488 @@ describe("TrendSection", () => {
     dispose()
   })
 
-  test("centers the compaction line and marker on a single-bar overview", () => {
+  test("keeps the bucket summary when its representative step is pinned", () => {
+    const rows = [
+      trendRow({ id: "s1", turn: 1, step: 1 }),
+      trendRow({ id: "s2", turn: 1, step: 2 }),
+      trendRow({ id: "s3", turn: 1, step: 3 }),
+    ]
+    const own = milestone("s2", "ask")
+    const bucket: MilestoneGroup = {
+      rowID: "s1",
+      lead: "skill",
+      total: 5,
+      flags: [{ kind: "skill", count: 5 }],
+    }
+    const { container, ui, dispose } = setup({
+      rows,
+      selected: rows[1],
+      active: rows[1],
+      milestones: milestoneMap(own),
+      ribbonMilestones: [{ index: 0, to: 2, rowID: "s2", x: 50, group: bucket }],
+    })
+    ui.setTrendOverview(true)
+
+    const flag = container.querySelector(".oc-ribbon-flag")!
+    assert.ok(flag.classList.contains("oc-ribbon-flag-selected"))
+    assert.equal(flag.getAttribute("aria-current"), "true")
+    const detail = container.querySelector(".oc-trend-detail")!
+    assert.match(detail.textContent ?? "", /representative step/)
+    assert.match(detail.textContent ?? "", /bucket T1 S1–3/)
+    assert.match(detail.textContent ?? "", /skill/)
+    assert.match(detail.textContent ?? "", /×5/)
+    assert.doesNotMatch(detail.textContent ?? "", /question/)
+    assert.ok(container.querySelector(".oc-trend-ribbon-span"))
+    dispose()
+  })
+
+  test("marks the bucket around a pinned step but keeps that step's own flags", () => {
+    const rows = [
+      trendRow({ id: "s1", turn: 1, step: 1 }),
+      trendRow({ id: "s2", turn: 1, step: 2 }),
+      trendRow({ id: "s3", turn: 1, step: 3 }),
+    ]
+    const own = milestone("s3", "ask", 2)
+    const bucket: MilestoneGroup = {
+      rowID: "s1",
+      lead: "skill",
+      total: 5,
+      flags: [{ kind: "skill", count: 5 }],
+    }
+    const { container, ui, dispose } = setup({
+      rows,
+      selected: rows[2],
+      active: rows[2],
+      milestones: milestoneMap(own),
+      ribbonMilestones: [{ index: 0, to: 2, rowID: "s2", x: 50, group: bucket }],
+    })
+    ui.setTrendOverview(true)
+
+    const flag = container.querySelector(".oc-ribbon-flag")!
+    assert.ok(flag.classList.contains("oc-ribbon-flag-selected"))
+    assert.equal(flag.getAttribute("aria-current"), "true")
+    const detail = container.querySelector(".oc-trend-detail")!
+    assert.doesNotMatch(detail.textContent ?? "", /representative step/)
+    assert.doesNotMatch(detail.textContent ?? "", /×5/)
+    assert.match(detail.textContent ?? "", /question/)
+    assert.match(detail.textContent ?? "", /×2/)
+    assert.ok(container.querySelector(".oc-trend-ribbon-span"))
+    dispose()
+  })
+
+  test("shows the bucket range, representative step and aggregate flags on overview hover", () => {
+    const rows = [
+      trendRow({ id: "b1", turn: 1, step: 1 }),
+      trendRow({ id: "b2", turn: 1, step: 2 }),
+      trendRow({ id: "b3", turn: 1, step: 3 }),
+    ]
+    const own = milestone("b2", "ask", 2)
+    const bucket: MilestoneGroup = {
+      rowID: "b1",
+      lead: "skill",
+      total: 5,
+      flags: [{ kind: "skill", count: 5, events: [] }],
+    }
+    const { container, ui, calls, dispose } = setup({
+      rows,
+      legend: [],
+      milestones: milestoneMap(own),
+      ribbonMilestones: [{ index: 0, to: 2, rowID: "b2", x: 50, group: bucket }],
+    })
+    ui.setTrendOverview(true)
+
+    const flag = container.querySelector<HTMLElement>(".oc-ribbon-flag")!
+    flag.dispatchEvent(new MouseEvent("mouseenter"))
+    assert.equal(calls.hoverTrendRow.at(-1), "b2")
+
+    const detail = container.querySelector(".oc-trend-detail")!
+    assert.match(detail.textContent ?? "", /representative step/)
+    assert.match(detail.textContent ?? "", /bucket T1 S1–3/)
+    assert.match(detail.textContent ?? "", /skill/)
+    assert.match(detail.textContent ?? "", /×5/)
+    assert.doesNotMatch(detail.textContent ?? "", /question/)
+    const tip = document.querySelector(".oc-flag-tip")
+    assert.ok(tip)
+    assert.match(tip.textContent ?? "", /bucket T1 S1–3/)
+    assert.match(tip.textContent ?? "", /representative step T1 S2/)
+    assert.match(tip.textContent ?? "", /skill/)
+    assert.match(tip.textContent ?? "", /×5/)
+    assert.match(tip.textContent ?? "", /click to locate this step/)
+    const span = container.querySelector(".oc-trend-ribbon-span")!
+    assert.equal(span.getAttribute("x"), "0")
+    assert.equal(span.getAttribute("width"), "1000")
+
+    container.querySelector(".oc-trend-ribbon-band")?.dispatchEvent(new MouseEvent("mouseleave"))
+    assert.equal(document.querySelector(".oc-flag-tip"), null)
+    assert.equal(container.querySelector(".oc-trend-ribbon-span"), null)
+    assert.doesNotMatch(container.querySelector(".oc-trend-detail")?.textContent ?? "", /×5/)
+    dispose()
+  })
+
+  test("keeps a merged bucket tooltip to kinds and counts", () => {
+    const rows = [trendRow({ id: "c1", turn: 1, step: 1 }), trendRow({ id: "c2", turn: 1, step: 2 })]
+    const group: MilestoneGroup = {
+      rowID: "c2",
+      lead: "skill",
+      total: 6,
+      flags: [
+        {
+          kind: "skill",
+          count: 2,
+          events: [
+            { id: "s1", at: 0, kind: "skill", name: "a very long skill event name", failed: false },
+            { id: "s2", at: 1, kind: "skill", name: "another long skill event name", failed: false },
+          ],
+        },
+        { kind: "growth", count: 1, value: 2400 },
+        { kind: "ask", count: 1 },
+        { kind: "spawn", count: 1 },
+        { kind: "agent", count: 1 },
+        { kind: "model", count: 1 },
+      ],
+    }
+    const { container, ui, dispose } = setup({
+      rows,
+      ribbonMilestones: [{ index: 0, to: 1, rowID: "c2", x: 50, group }],
+    })
+    ui.setTrendOverview(true)
+
+    container.querySelector<HTMLElement>(".oc-ribbon-flag")!.dispatchEvent(new MouseEvent("mouseenter"))
+    const tip = document.querySelector(".oc-flag-tip")
+    assert.ok(tip)
+    assert.match(tip.textContent ?? "", /skill/)
+    assert.match(tip.textContent ?? "", /×2/)
+    assert.match(tip.textContent ?? "", /biggest jump/)
+    assert.match(tip.textContent ?? "", /\+2.4k/)
+    assert.match(tip.textContent ?? "", /since the last compaction/)
+    assert.doesNotMatch(tip.textContent ?? "", /long skill event name/)
+    assert.doesNotMatch(tip.textContent ?? "", /model/)
+    assert.match(tip.textContent ?? "", /\+1 more/)
+    assert.match(tip.textContent ?? "", /click to locate this step/)
+    dispose()
+  })
+
+  test("centers the milestone flag and marker on a single-bar overview", () => {
     const rows = [trendRow({ id: "only", afterCompaction: true })]
-    const { container, ui, dispose } = setup({ rows })
+    const flag = milestone("only", "compaction")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(flag),
+      ribbonMilestones: [{ index: 0, to: 0, rowID: "only", x: 50, group: flag }],
+    })
     ui.setTrendOverview(true)
 
     const svg = container.querySelector("svg.oc-trend-chart-box")!
-    assert.equal(svg.querySelector('line[stroke="#c9a227"]')?.getAttribute("x1"), "500")
+    assert.equal(container.querySelector<HTMLElement>(".oc-ribbon-mark")?.style.left, "50%")
     assert.equal(svg.querySelector('line[opacity="0.4"]')?.getAttribute("x1"), "0")
-    assert.equal(svg.querySelectorAll('line[stroke="#c9a227"]').length, 1)
+    assert.equal(svg.querySelectorAll("g.oc-trend-ribbon-flag").length, 0)
+    dispose()
+  })
+
+  test("renders up to three kinds with their own counts", () => {
+    const rows = [trendRow({ id: "m1", turn: 1, step: 1 })]
+    const group: MilestoneGroup = {
+      rowID: "m1",
+      lead: "skill",
+      total: 4,
+      flags: [
+        { kind: "skill", count: 2 },
+        { kind: "ask", count: 1 },
+        { kind: "spawn", count: 1 },
+      ],
+    }
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      ribbonMilestones: [{ index: 0, to: 0, rowID: "m1", x: 50, group }],
+    })
+    ui.setTrendOverview(true)
+
+    const flag = container.querySelector<HTMLElement>(".oc-ribbon-flag")!
+    const flags = [...flag.querySelectorAll<HTMLElement>(".oc-ribbon-flag-item")]
+    assert.equal(flags.length, 3)
+    assert.equal(flags[0].textContent, "✦2")
+    assert.equal(flags[1].textContent, "?")
+    assert.equal(flags[2].textContent, "↳")
+    assert.equal(container.querySelectorAll(".oc-ribbon-pole").length, 1)
+    const svg = container.querySelector("svg.oc-trend-chart-box")!
+    assert.equal(svg.querySelectorAll('line[opacity="0.28"]').length, 1)
+    assert.equal(svg.querySelector('line[opacity="0.28"]')?.getAttribute("x1"), "500")
+    assert.equal(svg.querySelectorAll("circle").length, 1)
+    dispose()
+  })
+
+  test("marks overview kinds hidden by the icon cap with +N", () => {
+    const rows = [trendRow({ id: "h1", turn: 1, step: 1 })]
+    const group: MilestoneGroup = {
+      rowID: "h1",
+      lead: "compaction",
+      total: 4,
+      flags: [
+        { kind: "compaction", count: 1 },
+        { kind: "ask", count: 1 },
+        { kind: "spawn", count: 1 },
+        { kind: "skill", count: 1 },
+      ],
+    }
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      ribbonMilestones: [{ index: 0, to: 0, rowID: "h1", x: 50, group }],
+    })
+    ui.setTrendOverview(true)
+
+    const flags = [...container.querySelectorAll<HTMLElement>(".oc-ribbon-flag-item")]
+    assert.equal(flags.length, 3)
+    assert.equal(flags[0].querySelector(".oc-ribbon-flag-more"), null)
+    assert.equal(flags[2].querySelector(".oc-ribbon-flag-more")?.textContent, "+1")
+    const flag = container.querySelector<HTMLElement>(".oc-ribbon-flag")!
+    const label = flag.getAttribute("aria-label") ?? ""
+    assert.match(label, /skill/)
+    assert.match(label, /click to locate this step/)
+    flag.dispatchEvent(new MouseEvent("mouseenter"))
+    const tip = document.querySelector(".oc-flag-tip")
+    assert.ok(tip)
+    assert.match(tip.textContent ?? "", /skill/)
+    assert.match(tip.textContent ?? "", /click to locate this step/)
+    window.dispatchEvent(new Event("scroll"))
+    assert.ok(document.querySelector(".oc-flag-tip"))
+    window.dispatchEvent(new Event("resize"))
+    assert.equal(document.querySelector(".oc-flag-tip"), null)
+    dispose()
+  })
+
+  test("flips edge markers inward while keeping their step anchor", () => {
+    const rows = [
+      trendRow({ id: "e1", turn: 1, step: 1 }),
+      trendRow({ id: "e2", turn: 1, step: 2 }),
+    ]
+    const first = milestone("e1", "skill")
+    const second = milestone("e2", "ask")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(first, second),
+      ribbonMilestones: [
+        { index: 0, to: 0, rowID: "e1", x: 0, group: first },
+        { index: 1, to: 1, rowID: "e2", x: 100, group: second },
+      ],
+    })
+    ui.setTrendOverview(true)
+
+    const marks = [...container.querySelectorAll<HTMLElement>(".oc-ribbon-mark")]
+    assert.equal(marks.length, 2)
+    assert.ok(marks[0].classList.contains("oc-ribbon-mark-start"))
+    assert.ok(marks[1].classList.contains("oc-ribbon-mark-end"))
+    assert.equal(marks[0].style.left, "0%")
+    assert.equal(marks[1].style.left, "100%")
+    dispose()
+  })
+
+  test("previews the containing bucket while the overview ribbon is hovered", () => {
+    const rows = [
+      trendRow({ id: "p1", turn: 1, step: 1 }),
+      trendRow({ id: "p2", turn: 1, step: 2 }),
+      trendRow({ id: "p3", turn: 1, step: 3 }),
+    ]
+    const first = milestone("p1", "skill")
+    const second = milestone("p3", "ask")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(first, second),
+      ribbonMilestones: [
+        { index: 0, to: 1, rowID: "p1", x: 20, group: first },
+        { index: 2, to: 2, rowID: "p3", x: 80, group: second },
+      ],
+    })
+    ui.setTrendOverview(true)
+    const svg = container.querySelector("svg.oc-trend-chart-box")!
+    svg.dispatchEvent(new MouseEvent("mousemove", { clientX: 0, bubbles: true }))
+
+    const marks = [...container.querySelectorAll<HTMLElement>(".oc-ribbon-mark")]
+    assert.ok(marks[0].classList.contains("oc-ribbon-mark-preview"))
+    assert.equal(marks[1].classList.contains("oc-ribbon-mark-preview"), false)
+    const preview = container.querySelector(".oc-trend-ribbon-span-preview")!
+    assert.equal(preview.getAttribute("x"), "0")
+    assert.equal(preview.getAttribute("width"), "500")
+    assert.doesNotMatch(container.querySelector(".oc-trend-detail")?.textContent ?? "", /representative step/)
+
+    svg.dispatchEvent(new MouseEvent("mouseleave"))
+    assert.equal(container.querySelector(".oc-ribbon-mark-preview"), null)
+    assert.equal(container.querySelector(".oc-trend-ribbon-span-preview"), null)
+    dispose()
+  })
+
+  test("resets the detail scroll when the active step changes", () => {
+    const rows = [
+      trendRow({ id: "r1", turn: 1, step: 1 }),
+      trendRow({ id: "r2", turn: 1, step: 2 }),
+    ]
+    const first = milestone("r1", "skill")
+    const second = milestone("r2", "ask")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(first, second),
+      ribbonMilestones: [
+        { index: 0, to: 0, rowID: "r1", x: 20, group: first },
+        { index: 1, to: 1, rowID: "r2", x: 80, group: second },
+      ],
+    })
+    ui.setTrendOverview(true)
+    const detail = container.querySelector<HTMLElement>(".oc-trend-detail")!
+    detail.scrollTop = 40
+    const flags = [...container.querySelectorAll<HTMLElement>(".oc-ribbon-flag")]
+    flags[0].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.equal(detail.scrollTop, 0)
+    dispose()
+  })
+
+  test("moves overview focus with arrows and keeps one marker tab stop", () => {
+    const rows = [
+      trendRow({ id: "k1", turn: 1, step: 1 }),
+      trendRow({ id: "k2", turn: 1, step: 2 }),
+      trendRow({ id: "k3", turn: 1, step: 3 }),
+    ]
+    const markers = ["k1", "k2", "k3"].map((rowID, index) => ({
+      index,
+      to: index,
+      rowID,
+      x: 10 + index * 40,
+      group: milestone(rowID, "skill"),
+    }))
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(...markers.map((marker) => marker.group)),
+      ribbonMilestones: markers,
+    })
+    ui.setTrendOverview(true)
+
+    const flags = [...container.querySelectorAll<HTMLButtonElement>(".oc-ribbon-flag")]
+    assert.equal(flags.length, 3)
+    assert.deepEqual(flags.map((flag) => flag.tabIndex), [0, -1, -1])
+    flags[0].focus()
+    flags[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    assert.equal(document.activeElement, flags[1])
+    assert.deepEqual(flags.map((flag) => flag.tabIndex), [-1, 0, -1])
+    flags[1].dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }))
+    assert.equal(document.activeElement, flags[2])
+    flags[2].dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }))
+    assert.equal(document.activeElement, flags[0])
+    flags[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }))
+    assert.equal(document.activeElement, flags[0])
+    dispose()
+  })
+
+  test("steps between flags and disables the ends", () => {
+    const rows = [
+      trendRow({ id: "n1", turn: 1, step: 1 }),
+      trendRow({ id: "n2", turn: 1, step: 2 }),
+      trendRow({ id: "n3", turn: 1, step: 3 }),
+    ]
+    const markers = ["n1", "n2", "n3"].map((rowID, index) => ({
+      index,
+      to: index,
+      rowID,
+      x: 10 + index * 40,
+      group: milestone(rowID, "skill"),
+    }))
+    const { container, ui, calls, dispose } = setup({
+      rows,
+      milestones: milestoneMap(...markers.map((marker) => marker.group)),
+      ribbonMilestones: markers,
+    })
+
+    ui.hoverTrendRow("n2")
+    const nav = [...container.querySelectorAll<HTMLButtonElement>(".oc-trend-flag-nav button")]
+    assert.equal(nav.length, 2)
+    assert.equal(container.querySelector(".oc-trend-flag-nav .oc-faint")?.textContent, "2/3")
+    click(nav[0])
+    assert.equal(calls.selectStep.at(-1), "n1")
+    click(nav[1])
+    assert.equal(calls.selectStep.at(-1), "n3")
+
+    ui.hoverTrendRow("n1")
+    assert.equal(nav[0].disabled, true)
+    assert.equal(nav[1].disabled, false)
+    ui.hoverTrendRow("n3")
+    assert.equal(nav[0].disabled, false)
+    assert.equal(nav[1].disabled, true)
+    dispose()
+  })
+
+  test("jumps every flagged step even when overview markers are packed", () => {
+    const rows = [
+      trendRow({ id: "p1", turn: 1, step: 1 }),
+      trendRow({ id: "p2", turn: 2, step: 1 }),
+      trendRow({ id: "p3", turn: 3, step: 1 }),
+      trendRow({ id: "p4", turn: 4, step: 1 }),
+      trendRow({ id: "p5", turn: 5, step: 1 }),
+    ]
+    const groups = [milestone("p1", "skill"), milestone("p3", "skill"), milestone("p5", "skill")]
+    const { container, ui, calls, dispose } = setup({
+      rows,
+      milestones: milestoneMap(...groups),
+      ribbonMilestones: [{ index: 0, to: 4, rowID: "p3", x: 50, group: milestone("p3", "skill", 3) }],
+    })
+
+    ui.hoverTrendRow("p4")
+    const nav = [...container.querySelectorAll<HTMLButtonElement>(".oc-trend-flag-nav button")]
+    assert.equal(container.querySelector(".oc-trend-flag-nav .oc-faint")?.textContent, "–/3")
+    click(nav[1])
+    assert.equal(calls.selectStep.at(-1), "p5")
+    ui.hoverTrendRow("p4")
+    click(nav[0])
+    assert.equal(calls.selectStep.at(-1), "p3")
+
+    ui.hoverTrendRow("p3")
+    assert.equal(container.querySelector(".oc-trend-flag-nav .oc-faint")?.textContent, "2/3")
+    click(nav[1])
+    assert.equal(calls.selectStep.at(-1), "p5")
+    dispose()
+  })
+
+  test("filters milestone kinds from the legend", () => {
+    const rows = [trendRow({ id: "f1", turn: 1, step: 1 }), trendRow({ id: "f2", turn: 2, step: 1 })]
+    const error = milestone("f1", "error")
+    const skill = milestone("f2", "skill")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(error, skill),
+      milestoneKinds: ["error", "skill"],
+      ribbonMilestones: [
+        { index: 0, to: 0, rowID: "f1", x: 20, group: error },
+        { index: 1, to: 1, rowID: "f2", x: 80, group: skill },
+      ],
+    })
+
+    const picks = [...container.querySelectorAll<HTMLButtonElement>(".oc-legend-pick")]
+    assert.equal(picks.length, 2)
+    const errorPick = picks.find((pick) => pick.textContent?.includes("error"))!
+    const skillPick = picks.find((pick) => pick.textContent?.includes("skill"))!
+    assert.equal(errorPick.getAttribute("aria-pressed"), "true")
+    assert.equal(container.querySelectorAll(".oc-trend-flags").length, 2)
+
+    click(errorPick)
+    assert.equal(errorPick.getAttribute("aria-pressed"), "true")
+    assert.equal(skillPick.getAttribute("aria-pressed"), "false")
+    assert.equal(container.querySelectorAll(".oc-trend-flags").length, 1)
+    assert.equal(container.querySelector(".oc-ribbon-flag-item")?.getAttribute("data-kind"), "error")
+    assert.match(container.querySelector(".oc-trend-filter")?.textContent ?? "", /Filter: error/)
+    assert.match(container.querySelector(".oc-trend-filter-note")?.textContent ?? "", /Hidden flags: 1/)
+
+    ui.setTrendOverview(true)
+    assert.equal(container.querySelectorAll(".oc-ribbon-flag").length, 1)
+    assert.match(container.querySelector(".oc-ribbon-flag")?.getAttribute("aria-label") ?? "", /error/)
+
+    assert.ok(container.querySelector(".oc-legend-reset"))
+    const clear = container.querySelector<HTMLButtonElement>(".oc-trend-filter-clear")
+    assert.ok(clear)
+    click(clear)
+    assert.equal(container.querySelector(".oc-legend-reset"), null)
+    assert.equal(container.querySelector(".oc-trend-filter"), null)
+    assert.equal(container.querySelector(".oc-trend-filter-note"), null)
+    assert.equal(errorPick.getAttribute("aria-pressed"), "true")
+    assert.equal(skillPick.getAttribute("aria-pressed"), "true")
+    assert.equal(container.querySelectorAll(".oc-ribbon-flag").length, 2)
     dispose()
   })
 
@@ -412,5 +1004,176 @@ describe("TrendSection", () => {
     const absent = setup({ rows: [trendRow()] })
     assert.equal(absent.container.querySelector(".oc-trend-brief"), null)
     absent.dispose()
+  })
+
+  test("focuses a windowed bar once the render catches up", async () => {
+    const rows = Array.from({ length: 6 }, (_, index) => trendRow({ id: `w${index}`, turn: 1, step: index + 1 }))
+    const first = setup({ rows, render: { from: 0, to: 2 } })
+    const scroll = first.container.querySelector<HTMLDivElement>(".oc-trend-scroll")!
+    const bars = [...first.container.querySelectorAll<HTMLElement>(".oc-trend-bar")]
+    assert.equal(bars.length, 3)
+    bars[2].focus()
+    bars[2].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+
+    const delayed = document.createElement("div")
+    delayed.className = "oc-trend-bar"
+    delayed.dataset.index = "3"
+    delayed.tabIndex = 0
+    scroll.append(delayed)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(document.activeElement, delayed)
+    assert.ok(scroll.scrollLeft > 0)
+    first.dispose()
+
+    const second = setup({ rows, render: { from: 0, to: 2 } })
+    const secondBars = [...second.container.querySelectorAll<HTMLElement>(".oc-trend-bar")]
+    secondBars[2].focus()
+    secondBars[2].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    assert.notEqual((document.activeElement as HTMLElement | null)?.dataset.index, "3")
+    second.dispose()
+  })
+
+  test("renders the overview band without a ResizeObserver", () => {
+    const rows = [trendRow({ id: "v1" })]
+    const group = milestone("v1", "skill")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      ribbonMilestones: [{ index: 0, to: 0, rowID: "v1", x: 50, group }],
+    })
+
+    const saved = globalThis.ResizeObserver
+    globalThis.ResizeObserver = undefined as unknown as typeof ResizeObserver
+    try {
+      ui.setTrendOverview(true)
+    } finally {
+      globalThis.ResizeObserver = saved
+    }
+    assert.ok(container.querySelector(".oc-trend-ribbon-band"))
+    ui.setTrendOverview(false)
+    ui.setTrendOverview(true)
+    assert.ok(container.querySelector(".oc-trend-ribbon-band"))
+    dispose()
+  })
+
+  test("ignores ribbon keys outside the band and outside the arrow set", () => {
+    const rows = [trendRow({ id: "u1" })]
+    const group = milestone("u1", "skill")
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      ribbonMilestones: [{ index: 0, to: 0, rowID: "u1", x: 50, group }],
+    })
+    ui.setTrendOverview(true)
+
+    const flag = container.querySelector<HTMLButtonElement>(".oc-ribbon-flag")!
+    flag.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true }))
+    container.append(flag)
+    flag.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }))
+    dispose()
+  })
+
+  test("re-measures the overview band when it resizes", () => {
+    const saved = globalThis.ResizeObserver
+    const callbacks: ResizeObserverCallback[] = []
+    class CapturingResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        callbacks.push(callback)
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    globalThis.ResizeObserver = CapturingResizeObserver as unknown as typeof ResizeObserver
+    try {
+      const rows = [trendRow({ id: "s1" })]
+      const group = milestone("s1", "skill")
+      const { container, ui, dispose } = setup({
+        rows,
+        milestones: milestoneMap(group),
+        ribbonMilestones: [{ index: 0, to: 0, rowID: "s1", x: 50, group }],
+      })
+      ui.setTrendOverview(true)
+      assert.equal(callbacks.length, 1)
+      const band = container.querySelector<HTMLElement>(".oc-trend-ribbon-band")!
+      Object.defineProperty(band, "clientWidth", { value: 320, configurable: true })
+      callbacks[0]([], undefined as unknown as ResizeObserver)
+      assert.ok(container.querySelector(".oc-ribbon-flag"))
+      dispose()
+    } finally {
+      globalThis.ResizeObserver = saved
+    }
+  })
+
+  test("toggles an active legend filter off", () => {
+    const rows = [trendRow({ id: "z1" })]
+    const { container, dispose } = setup({
+      rows,
+      milestones: milestoneMap(milestone("z1", "skill")),
+      milestoneKinds: ["skill"],
+    })
+
+    const pick = container.querySelector<HTMLButtonElement>(".oc-legend-pick")!
+    click(pick)
+    assert.ok(container.querySelector(".oc-trend-filter"))
+    click(pick)
+    assert.equal(container.querySelector(".oc-trend-filter"), null)
+    dispose()
+  })
+
+  test("navigates flags when the active row has none", () => {
+    const rows = [trendRow({ id: "g1" }), trendRow({ id: "g2", turn: 2 })]
+    const group = milestone("g1", "skill")
+    const { container, calls, dispose } = setup({
+      rows,
+      active: trendRow({ id: "ghost", turn: 9, step: 9 }),
+      milestones: milestoneMap(group),
+      milestoneKinds: ["skill"],
+      ribbonMilestones: [{ index: 0, to: 1, rowID: "g1", x: 50, group }],
+    })
+
+    const nav = [...container.querySelectorAll<HTMLButtonElement>(".oc-trend-flag-nav button")]
+    assert.equal(container.querySelector(".oc-trend-flag-nav .oc-faint")?.textContent, "–/1")
+    assert.equal(nav[0].disabled, true)
+    click(nav[0])
+    assert.equal(calls.selectStep.length, 0)
+    click(nav[1])
+    assert.equal(calls.selectStep.at(-1), "g1")
+
+    click(container.querySelector<HTMLButtonElement>(".oc-legend-pick")!)
+    assert.equal(container.querySelector(".oc-trend-filter-note"), null)
+    dispose()
+  })
+
+  test("labels merged buckets across steps and turns", () => {
+    const rows = [
+      { ...trendRow({ id: "r1", turn: 1, step: 1 }), steps: 2 },
+      { ...trendRow({ id: "r2", turn: 2, step: 1 }), steps: 2 },
+      { ...trendRow({ id: "r3", turn: 2, step: 2 }), steps: 2 },
+    ] as unknown as TrendRowLike[]
+    const group = milestone("r1", "skill", 3)
+    const { container, ui, dispose } = setup({
+      rows,
+      milestones: milestoneMap(group),
+      ribbonMilestones: [
+        { index: 0, to: 2, rowID: "r1", x: 30, group },
+        { index: 1, to: 2, rowID: "r2", x: 80, group },
+      ],
+    })
+    ui.setTrendOverview(true)
+
+    let flags = [...container.querySelectorAll<HTMLButtonElement>(".oc-ribbon-flag")]
+    assert.equal(flags.length, 2)
+    flags[0].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.match(document.querySelector(".oc-flag-tip-head")?.textContent ?? "", /bucket T1 S1 → T2 S2/)
+
+    ui.setGranularity("turn")
+    flags = [...container.querySelectorAll<HTMLButtonElement>(".oc-ribbon-flag")]
+    flags[0].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.match(document.querySelector(".oc-flag-tip-head")?.textContent ?? "", /bucket turns 1–2/)
+    flags[1].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.match(document.querySelector(".oc-flag-tip-head")?.textContent ?? "", /bucket Turn 2 · 2 steps/)
+    dispose()
   })
 })

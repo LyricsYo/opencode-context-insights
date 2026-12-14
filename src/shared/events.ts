@@ -1,10 +1,10 @@
 import type { SessionMessageInfo } from "@opencode/client"
 import { clip, estimateTokens } from "./estimate.ts"
-import { skillToolOf } from "./reportInternal.ts"
+import { baseToolName, isDelegationTool, isQuestionTool, objectOf, skillToolOf, stringOf } from "./reportInternal.ts"
 
-export type EventKind = "inject" | "skill" | "compaction" | "model" | "agent" | "error"
+export type EventKind = "inject" | "skill" | "compaction" | "model" | "agent" | "ask" | "spawn" | "error"
 
-export const EVENT_KINDS: readonly EventKind[] = ["inject", "skill", "compaction", "model", "agent", "error"]
+export const EVENT_KINDS: readonly EventKind[] = ["inject", "skill", "compaction", "model", "agent", "ask", "spawn", "error"]
 
 export interface EventRow {
   readonly id: string
@@ -12,6 +12,8 @@ export interface EventRow {
   readonly kind: EventKind
   readonly name?: string
   readonly detail?: string
+  /** Effective tool name for ask/spawn, used to focus the browser row. */
+  readonly toolName?: string
   readonly reason?: "auto" | "manual"
   readonly status?: string
   readonly error?: string
@@ -158,16 +160,55 @@ export function buildEvents(messages: readonly SessionMessageInfo[]): EventRow[]
       for (const part of message.content) {
         if (part.type !== "tool") continue
         const skill = skillToolOf(part)
-        if (skill === undefined) continue
-        rows.push({
-          id: part.id,
-          at: part.time.created,
-          kind: "skill",
-          name: skill.name,
-          tokens: estimateTokens(skill.text),
-          failed: false,
-          ...span,
-        })
+        if (skill !== undefined) {
+          rows.push({
+            id: part.id,
+            at: part.time.created,
+            kind: "skill",
+            name: skill.name,
+            tokens: estimateTokens(skill.text),
+            failed: false,
+            ...span,
+          })
+          continue
+        }
+        const state = objectOf(part.state)
+        const input = objectOf(state?.input)
+        const failed = state?.status === "error"
+        if (isQuestionTool(part.name)) {
+          const questions = Array.isArray(input?.questions) ? input.questions : []
+          const texts: string[] = []
+          for (const raw of questions) {
+            const question = objectOf(raw)
+            const text = stringOf(question?.question) ?? stringOf(question?.header)
+            if (text !== undefined) texts.push(text)
+          }
+          const single = stringOf(input?.question) ?? stringOf(input?.header)
+          rows.push({
+            id: part.id,
+            at: part.time.created,
+            kind: "ask",
+            name: texts[0] ?? single ?? part.name,
+            ...(texts.length > 1 ? { detail: clip(texts.slice(1).join(" · "), 90) } : {}),
+            ...(texts.length > 1 ? { count: texts.length } : {}),
+            toolName: baseToolName(part.name),
+            failed,
+            ...span,
+          })
+          continue
+        }
+        if (isDelegationTool(part.name)) {
+          rows.push({
+            id: part.id,
+            at: part.time.created,
+            kind: "spawn",
+            name: stringOf(input?.description) ?? stringOf(input?.agent) ?? part.name,
+            ...(typeof input?.prompt === "string" ? { detail: clip(input.prompt, 90) } : {}),
+            toolName: baseToolName(part.name),
+            failed,
+            ...span,
+          })
+        }
       }
     }
   }

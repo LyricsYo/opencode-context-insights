@@ -57,8 +57,13 @@ export function makeTrendModel(overrides: Record<string, unknown> = {}): ReturnT
     trendLegend: () => [],
     trendMissingCount: () => 0,
     trendDuration: () => false,
+    trendSelected: () => undefined,
     trendActive: () => undefined,
     trendBrief: () => undefined,
+    trendMilestones: () => new Map(),
+    trendActiveMilestones: () => undefined,
+    trendMilestoneKinds: () => [],
+    trendRibbonMilestones: () => [],
     ...overrides,
   } as never
 }

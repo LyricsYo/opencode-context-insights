@@ -1,7 +1,7 @@
 import { createMemo, type Accessor } from "solid-js"
 import type { SessionMessageInfo } from "@opencode/client"
 import { CATEGORY_ORDER, type Category } from "../../shared/estimate.ts"
-import { buildStepBrief, categoryDeltas, fmt, percent2, span, type StepBrief, type StepRow, type TokenStepRow, type TokenTurnRow } from "../../shared/report.ts"
+import { buildMilestones, buildStepBrief, categoryDeltas, fmt, mergeMilestoneGroups, MILESTONE_PRIORITY, percent2, span, type EventRow, type MilestoneGroup, type MilestoneKind, type StepBrief, type StepRow, type TokenStepRow, type TokenTurnRow } from "../../shared/report.ts"
 import { TREND_BAR, TREND_GAP, TREND_HEIGHT, TREND_PAD } from "../styleMetrics.ts"
 import { NO_TREND_ROWS, stackedRibbon, type PanelView } from "../panelSupport.ts"
 
@@ -18,6 +18,7 @@ export interface TrendModelParams {
   readonly turnStepCounts: Accessor<ReadonlyMap<number, number>>
   readonly steps: Accessor<StepRow[]>
   readonly messages: Accessor<SessionMessageInfo[]>
+  readonly events: Accessor<EventRow[]>
   readonly trendMode: Accessor<'total' | 'delta'>
   readonly trendHover: Accessor<string | undefined>
   readonly trendWindow: Accessor<{ from: number; to: number } | undefined>
@@ -25,7 +26,7 @@ export interface TrendModelParams {
 }
 
 export function createTrendModel(params: TrendModelParams) {
-  const { ctx, view, granularity, browserFlat, browserOpen, selectedID, selectedStep, tokenSteps, tokenTurns, turnStepCounts, steps, messages, trendMode, trendHover, trendWindow, trendAdaptive } = params
+  const { ctx, view, granularity, browserFlat, browserOpen, selectedID, selectedStep, tokenSteps, tokenTurns, turnStepCounts, steps, messages, events, trendMode, trendHover, trendWindow, trendAdaptive } = params
   const trendFocus = createMemo(() => (browserFlat() ? undefined : browserOpen()))
   const trendAll = createMemo(() => {
     if (view() !== "browser") return NO_TREND_ROWS
@@ -118,6 +119,84 @@ export function createTrendModel(params: TrendModelParams) {
     const rows = trendRows()
     if (rows.length === 0) return undefined
     return rows.find((row) => row.id === trendHover()) ?? trendSelected() ?? rows.at(-1)
+  })
+  const trendMilestones = createMemo(() =>
+    buildMilestones(granularity() === "turn" ? tokenTurns() : tokenSteps(), events(), granularity()),
+  )
+  const trendActiveMilestones = createMemo(() => {
+    const row = trendActive()
+    return row === undefined ? undefined : trendMilestones().get(row.id)
+  })
+  const trendMilestoneKinds = createMemo(() => {
+    const kinds = new Set<MilestoneKind>()
+    for (const group of trendMilestones().values()) {
+      for (const flag of group.flags) kinds.add(flag.kind)
+    }
+    return [...kinds].sort((left, right) => MILESTONE_PRIORITY[left] - MILESTONE_PRIORITY[right])
+  })
+  const trendRibbonMilestones = createMemo(() => {
+    const groups = trendMilestones()
+    const rows = trendRows()
+    if (rows.length === 0) return []
+    const xOf = (index: number) => (rows.length <= 1 ? 50 : (index / (rows.length - 1)) * 100)
+    const flagged: Array<{ index: number; rowID: string; group: MilestoneGroup }> = []
+    rows.forEach((row, index) => {
+      const group = groups.get(row.id)
+      if (group !== undefined) flagged.push({ index, rowID: row.id, group })
+    })
+    // A short session keeps one marker per event, exactly over its step.
+    if (flagged.length <= 10) {
+      return flagged
+        .map((item) => ({
+          index: item.index,
+          to: item.index,
+          rowID: item.rowID,
+          x: xOf(item.index),
+          group: item.group,
+        }))
+        .sort((left, right) => left.x - right.x)
+    }
+    // Dense sessions bucket by progress; the client then packs these raw markers to the measured width.
+    const BUCKETS = Math.min(16, Math.max(10, Math.ceil(flagged.length / 4)))
+    const width = 100 / BUCKETS
+    const buckets = new Map<number, typeof flagged>()
+    const bounds = new Map<number, { from: number; to: number }>()
+    for (const item of flagged) {
+      const bucket = Math.min(BUCKETS - 1, Math.floor(xOf(item.index) / width))
+      const group = buckets.get(bucket)
+      if (group === undefined) buckets.set(bucket, [item])
+      else group.push(item)
+    }
+    rows.forEach((_, index) => {
+      const bucket = Math.min(BUCKETS - 1, Math.floor(xOf(index) / width))
+      const bound = bounds.get(bucket)
+      if (bound === undefined) bounds.set(bucket, { from: index, to: index })
+      else bound.to = index
+    })
+    const list: Array<{ index: number; to: number; rowID: string; x: number; group: MilestoneGroup }> = []
+    for (const [bucket, entries] of buckets) {
+      const center = (bucket + 0.5) * width
+      let merged = entries[0].group
+      for (let index = 1; index < entries.length; index++) merged = mergeMilestoneGroups(merged, entries[index].group)
+      const lead = merged.lead
+      // The merged lead comes from at least one entry, so this pool is never empty.
+      const pool = entries.filter((item) => item.group.flags.some((flag) => flag.kind === lead))
+      let best = pool[0]
+      for (const item of pool) {
+        if (Math.abs(xOf(item.index) - center) < Math.abs(xOf(best.index) - center)) best = item
+      }
+      // Row bounds are recorded for every bucket while walking the full session.
+      const bound = bounds.get(bucket)!
+      list.push({
+        index: bound.from,
+        to: bound.to,
+        rowID: best.rowID,
+        // The marker sits on the step it opens, not on the bucket centre, so icon and cursor agree.
+        x: xOf(best.index),
+        group: merged,
+      })
+    }
+    return list.sort((left, right) => left.x - right.x)
   })
   const trendRowLabel = (row: TokenStepRow | TokenTurnRow) =>
     "steps" in row
@@ -246,6 +325,7 @@ export function createTrendModel(params: TrendModelParams) {
     trendFocus, trendAll, trendDeltasAll, trendRows, trendIndexOf, trendRender, trendMissingCount,
     trendDeltas, trendCategories, deltaCategories, trendLegend, trendWindowed, trendMaxima,
     trendMaxDuration, trendDurationLabels, trendWidth, trendSelected, trendActive, trendRowLabel,
+    trendMilestones, trendActiveMilestones, trendMilestoneKinds, trendRibbonMilestones,
     trendActiveIndex, trendRibbonMarker, trendActiveDelta, trendActiveNet, trendActiveStep,
     trendCacheRate, trendBrief, trendGroups, trendDurationLines, trendAxisLabels,
     trendRibbonAxisLabels, trendRibbon, clearBriefCache,
