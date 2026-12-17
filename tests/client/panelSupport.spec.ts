@@ -118,6 +118,7 @@ describe("revealScrollIndex", () => {
     } as unknown as HTMLDivElement
     revealScrollIndex(el, 1, 20)
     assert.deepEqual(calls, [])
+    revealScrollIndex(el, undefined, 20)
     revealScrollIndex(el, -1, 20)
     revealScrollIndex(el, 20, 20)
     assert.deepEqual(calls, [])

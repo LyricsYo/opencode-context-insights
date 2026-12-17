@@ -65,6 +65,7 @@ export function makeTrendModel(overrides: Record<string, unknown> = {}): ReturnT
     trendActiveMilestones: () => undefined,
     trendMilestoneKinds: () => [],
     trendRibbonMilestones: () => [],
+    trendGroups: () => [],
     ...overrides,
   } as never
 }
@@ -74,6 +75,8 @@ export function makeTimingModel(overrides: Record<string, unknown> = {}): Return
     timingTrendRows: () => [],
     timingWall: () => 0,
     timingTrendActive: () => undefined,
+    timingTrendGroups: () => [],
+    timingTrendKey: () => undefined,
     ...overrides,
   } as never
 }

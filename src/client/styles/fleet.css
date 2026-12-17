@@ -209,6 +209,9 @@
 }
 .opencode-context-panel .oc-fleet-timeline-head-auto {
   width: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 .opencode-context-panel .oc-fleet-delegation-text {
   flex: 1;
@@ -386,6 +389,8 @@
 }
 .opencode-context-panel .oc-fleet-timeline-hint {
   display: block;
+  flex: 1;
+  min-width: 0;
   font-size: 10px;
   line-height: 14px;
   white-space: nowrap;

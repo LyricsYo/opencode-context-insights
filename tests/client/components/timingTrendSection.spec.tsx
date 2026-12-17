@@ -13,6 +13,7 @@ import {
   type TimingFixtureOptions,
 } from "../helpers/trendUi.ts"
 import { mount } from "../helpers/mount.tsx"
+import { nextFrame, setZoomBox, wheelEvent } from "../helpers/zoom.ts"
 
 function setup(options: TimingFixtureOptions & { steps?: StepRow[]; turns?: number } = {}) {
   const { ui, calls, signals } = makeTrendUi()
@@ -209,6 +210,12 @@ describe("TimingTrendSection", () => {
     signals.setTimingHover(undefined)
     ui.setSelectedStep({ id: "missing", turn: 2 })
     assert.ok(groups[1].classList.contains("oc-trend-turn-active"))
+    assert.equal(groups[0].getAttribute("aria-label"), "Turn 1 · 9 steps")
+    groups[0].focus()
+    groups[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))
+    assert.equal(document.activeElement, groups[1])
+    assert.equal(calls.hoverTimingRow.at(-1), "r4")
+    assert.deepEqual(groups.map((group) => group.tabIndex), [-1, 0])
     dispose()
   })
 
@@ -233,6 +240,126 @@ describe("TimingTrendSection", () => {
     assert.equal(groups.length, 2)
     click(groups[1])
     assert.equal(calls.selectStep.length, 0)
+    dispose()
+  })
+
+  test("zooms the overview ribbon with the wheel and resets from the ×N chip", async () => {
+    const rows = [stepTimingRow({ id: "r0" }), stepTimingRow({ id: "r1", turn: 2, step: 1 }), stepTimingRow({ id: "r2", turn: 3, step: 1 })]
+    const { container, ui, dispose } = setup({ rows })
+    ui.setTimingOverview(true)
+    const scroll = container.querySelector<HTMLElement>(".oc-trend-ribbon-scroll")!
+    const canvas = container.querySelector<HTMLElement>(".oc-trend-ribbon-canvas")!
+    assert.equal(canvas.style.width, "100%")
+    assert.equal(container.querySelector(".oc-zoom-chip"), null)
+
+    setZoomBox(scroll, 400)
+    scroll.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+    await nextFrame()
+    assert.ok(parseFloat(canvas.style.width) > 100)
+    const chip = container.querySelector<HTMLButtonElement>(".oc-zoom-chip")!
+    assert.ok(chip)
+    assert.match(chip.textContent ?? "", /^×\d/)
+
+    click(chip)
+    assert.equal(canvas.style.width, "100%")
+    assert.equal(container.querySelector(".oc-zoom-chip"), null)
+    dispose()
+  })
+
+  test("shows overview step and turn ticks and a clickable turn strip", async () => {
+    const rows = [
+      stepTimingRow({ id: "r0", turn: 1, step: 1 }),
+      stepTimingRow({ id: "r1", turn: 1, step: 2 }),
+      stepTimingRow({ id: "r2", turn: 2, step: 1 }),
+    ]
+    const { container, ui, calls, dispose } = setup({
+      rows,
+      groups: [
+        { turn: 1, count: 2, key: "r1" },
+        { turn: 9, count: 1, key: "missing" },
+      ],
+      groupSteps: (group) => (group.turn === 1 ? 9 : group.count),
+    })
+    ui.setTimingOverview(true)
+
+    const labels = () => [...container.querySelectorAll<HTMLElement>(".oc-trend-tick .oc-trend-tick-label")].map((node) => node.textContent)
+    assert.deepEqual(labels(), ["2", "3"])
+    assert.deepEqual(
+      [...container.querySelectorAll<HTMLElement>(".oc-trend-tick")].map((node) => node.style.left),
+      ["50%", "100%"],
+    )
+
+    const turns = [...container.querySelectorAll<HTMLButtonElement>(".oc-trend-turns-overview .oc-trend-turn")]
+    assert.equal(turns.length, 2)
+    assert.match(turns[0].style.width, /^66\.66/)
+    assert.match(turns[1].style.width, /^33\.33/)
+    assert.equal(turns[0].title, "Turn 1 · 2 steps")
+    assert.equal(turns[0].getAttribute("aria-label"), "Turn 1 · 2 steps")
+    turns[0].dispatchEvent(new MouseEvent("mouseenter"))
+    assert.equal(calls.hoverTimingRow.at(-1), "r1")
+    assert.ok(turns[0].classList.contains("oc-trend-turn-active"))
+    click(turns[0])
+    assert.equal(calls.selectStep.at(-1), "r1")
+    click(turns[1])
+    assert.equal(calls.selectStep.at(-1), "r1")
+    turns[0].parentElement!.dispatchEvent(new MouseEvent("mouseleave"))
+    assert.equal(calls.hoverTimingRow.at(-1), undefined)
+
+    const scroll = container.querySelector<HTMLElement>(".oc-trend-ribbon-scroll")!
+    const canvas = container.querySelector<HTMLElement>(".oc-trend-ribbon-canvas")!
+    const axis = container.querySelector<HTMLElement>(".oc-trend-axis-overview")!
+    setZoomBox(scroll, 400)
+    axis.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+    await nextFrame()
+    assert.ok(parseFloat(canvas.style.width) > 100)
+    click(container.querySelector<HTMLButtonElement>(".oc-zoom-chip")!)
+    assert.equal(canvas.style.width, "100%")
+
+    ui.setTimingGranularity("turn")
+    assert.deepEqual(labels(), ["1", "2"])
+    assert.equal(turns[0].title, "Turn 1 · 9 steps")
+    assert.equal(turns[0].getAttribute("aria-label"), "Turn 1 · 9 steps")
+    turns[0].focus()
+    turns[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }))
+    assert.equal(document.activeElement, turns[1])
+    assert.equal(calls.hoverTimingRow.at(-1), "missing")
+    dispose()
+  })
+
+  test("hides overview turn labels that would be clipped and drops the T prefix", async () => {
+    const rows = Array.from({ length: 45 }, (_, index) => stepTimingRow({ id: `r${index}`, turn: index + 1, step: 1 }))
+    const { container, ui, dispose } = setup({ rows })
+    ui.setTimingOverview(true)
+    const scroll = container.querySelector<HTMLElement>(".oc-trend-ribbon-scroll")!
+    setZoomBox(scroll, 400)
+    const labels = () =>
+      [...container.querySelectorAll<HTMLElement>(".oc-trend-turns-overview .oc-trend-turn")].map(
+        (button) => button.querySelector(".oc-trend-turn-label")?.textContent ?? "",
+      )
+    scroll.dispatchEvent(wheelEvent({ deltaY: 100, clientX: 100 }))
+    await nextFrame()
+    assert.ok(labels().every((label) => label === ""), "no turn has room for a label at fit")
+    assert.equal(container.querySelectorAll(".oc-trend-turn-label").length, 0)
+
+    scroll.dispatchEvent(wheelEvent({ deltaY: -3000, clientX: 100 }))
+    await nextFrame()
+    const zoomed = labels()
+    assert.equal(zoomed.length, 45)
+    assert.equal(zoomed[27], "28")
+    assert.ok(zoomed.every((label) => /^\d+$/.test(label)))
+    dispose()
+  })
+
+  test("marks every fifth step at the top of the detail chart", () => {
+    const rows = Array.from({ length: 5 }, (_, index) => stepTimingRow({ id: `s${index}`, turn: 1, step: index + 1 }))
+    const { container, ui, dispose } = setup({ rows })
+    const flags = [...container.querySelectorAll<HTMLElement>(".oc-trend-step-flag")]
+    assert.equal(flags.length, 1)
+    assert.equal(flags[0].querySelector(".oc-trend-tick-label")?.textContent, "5")
+    assert.equal(flags[0].style.left, `${4 * TREND_PITCH + TREND_BAR - 1}px`)
+
+    ui.setTimingGranularity("turn")
+    assert.equal(container.querySelectorAll(".oc-trend-step-flag").length, 0)
     dispose()
   })
 

@@ -22,6 +22,11 @@ export function createTimingModel(params: TimingModelParams) {
   const turnTiming = createMemo(() => buildTurnTiming(stepTiming()))
   const timingTrendRows = createMemo(() => (timingGranularity() === "turn" ? turnTiming() : stepTiming()))
   const timingTrendKey = (row: StepTimingRow | TurnTimingRow) => ("id" in row ? row.id : `turn:${row.turn}`)
+  const timingKeyIndex = createMemo(() => {
+    const map = new Map<string, number>()
+    timingTrendRows().forEach((row, index) => map.set(timingTrendKey(row), index))
+    return map
+  })
   /** Only the visible bars (plus a pad) are mounted; two spacers keep the full scroll width. */
   const timingRender = createMemo(() => {
     const count = timingTrendRows().length
@@ -162,24 +167,26 @@ export function createTimingModel(params: TimingModelParams) {
   const timingSelected = createMemo(() => {
     const step = selectedStep()
     if (step === undefined) return undefined
-    if (timingGranularity() === "turn") return timingTrendRows().find((row) => row.turn === step.turn)
-    return timingTrendRows().find((row) => "id" in row && row.id === step.id)
+    const key = timingGranularity() === "turn" ? `turn:${step.turn}` : step.id
+    const index = timingKeyIndex().get(key)
+    return index === undefined ? undefined : timingTrendRows()[index]
   })
   const timingTrendActive = createMemo(() => {
     const key = timingHover()
-    const rows = timingTrendRows()
-    return rows.find((row) => timingTrendKey(row) === key) ?? timingSelected() ?? rows.at(-1)
+    const index = key === undefined ? undefined : timingKeyIndex().get(key)
+    if (index !== undefined) return timingTrendRows()[index]
+    return timingSelected() ?? timingTrendRows().at(-1)
   })
   const timingGroupSteps = (group: { turn: number; count: number }) => {
     if (timingGranularity() === "turn") {
-      const row = timingTrendRows().find((entry) => entry.turn === group.turn)
+      const row = timingTrendRows()[timingKeyIndex().get(`turn:${group.turn}`) ?? -1]
       return row !== undefined && "steps" in row ? row.steps : group.count
     }
     return group.count
   }
   const timingTrendActiveIndex = createMemo(() => {
     const row = timingTrendActive()
-    return row ? timingTrendRows().findIndex((entry) => timingTrendKey(entry) === timingTrendKey(row)) : -1
+    return row === undefined ? -1 : timingKeyIndex().get(timingTrendKey(row))!
   })
   const timingRibbonMarker = createMemo(() => {
     const index = timingTrendActiveIndex()
@@ -187,7 +194,7 @@ export function createTimingModel(params: TimingModelParams) {
     return index < 0 ? undefined : count <= 1 ? 500 : (index / (count - 1)) * 1000
   })
   return {
-    stepTiming, turnTiming, timingTrendRows, timingTrendKey, timingRender, timingTrendTotal,
+    stepTiming, turnTiming, timingTrendRows, timingTrendKey, timingKeyIndex, timingRender, timingTrendTotal,
     timingChartTotal, timingTrendMax, timingSegmentsOf, timingTrendLabel, timingRibbon,
     timingRibbonAxis, timingTrendGroups, timingSelected, timingTrendActive, timingGroupSteps,
     timingTrendActiveIndex, timingRibbonMarker,

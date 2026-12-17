@@ -1,4 +1,4 @@
-import { For, Show } from "solid-js"
+import { For, Show, createMemo } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import { clock, fmt, percent, span, type StepTimingRow } from "../../shared/report.ts"
 import { TREND_BAR, TREND_GAP, TREND_HEIGHT, TREND_PITCH } from "../styleMetrics.ts"
@@ -7,6 +7,8 @@ import { createTrendModel } from "../models/trend.ts"
 import { createTimingModel } from "../models/timing.ts"
 import { createBrowserModel } from "../models/browser.ts"
 import { createSessionModel } from "../models/session.ts"
+import { createOverviewZoom, maxZoomOf } from "../overviewZoom.ts"
+import { overviewTicksOf, stepTickOf, visibleTurnLabels, moveTurnFocus, turnTabStopOf } from "../trendTicks.ts"
 import type { BrowserUi } from "./browserPanel.tsx"
 
 export interface TimingTrendSectionProps {
@@ -31,6 +33,24 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
   const { steps, turnCount } = props.session
   const { timingTrendRows, timingTrendKey, timingRender, timingTrendMax, timingSegmentsOf, timingTrendLabel, timingRibbon, timingRibbonAxis, timingTrendGroups, timingTrendActive, timingGroupSteps, timingRibbonMarker } = props.timing
   const { hoverTimingRow, selectStep, measureTimingWindow, timingGranularity, selectedStep, timingAdaptive, setTimingAdaptive, setTimingOverview, setTimingGranularity, timingWall, timingHover, trendKeyOfTiming, timingOverview, rememberChartScroll } = props.ui
+  const zoom = createOverviewZoom({
+    enabled: () => timingOverview(),
+    maxZoom: (pane) => maxZoomOf(pane, Math.max(1, timingTrendRows().length - 1)),
+    resetOn: () => {
+      const rows = timingTrendRows()
+      return `${timingOverview()}|${timingGranularity()}|${rows[0] === undefined ? "" : timingTrendKey(rows[0])}`
+    },
+  })
+  const overviewTicks = createMemo(() => overviewTicksOf(timingTrendRows(), timingGranularity()))
+  const turnTabStop = createMemo(() => turnTabStopOf(timingTrendGroups(), timingTrendActive()?.turn))
+  const turnLabels = createMemo(() => {
+    if (!timingOverview()) return []
+    return visibleTurnLabels(timingTrendGroups(), zoom.contentWidth())
+  })
+  const turnTitle = (group: { readonly turn: number; readonly count: number }) =>
+    timingGranularity() === "turn"
+      ? ctx.t("timing.turnLabel", { turn: String(group.turn), steps: String(timingGroupSteps(group)) })
+      : ctx.t("trend.turnLabel", { turn: String(group.turn), steps: String(group.count) })
   return (
     <>
         <Section
@@ -56,6 +76,7 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                 <button
                   type="button"
                   class="oc-ctx-hover oc-segment-btn" classList={{ "oc-segment-btn-on": timingOverview() }}
+                  title={ctx.t("trend.overviewTip")}
                   onClick={() => {
                     const on = !timingOverview()
                     setTimingOverview(on)
@@ -64,6 +85,17 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                 >
                   {ctx.t("trend.overview")}
                 </button>
+                <Show when={timingOverview() && zoom.zoomed()}>
+                  <button
+                    type="button"
+                    class="oc-ctx-hover oc-zoom-chip"
+                    title={ctx.t("trend.zoomReset")}
+                    aria-label={`${zoom.label()} · ${ctx.t("trend.zoomReset")}`}
+                    onClick={zoom.reset}
+                  >
+                    {zoom.label()}
+                  </button>
+                </Show>
               </span>
               <span class="oc-trend-ctl">
                 <span class="oc-hint">{ctx.t("timing.trend.hint", { value: span(timingWall()) })}</span>
@@ -164,23 +196,25 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                       />
                     </Show>
                     <For each={timingTrendRows().slice(timingRender().from, timingRender().to + 1)}>
-                      {(row) => {
+                      {(row, index) => {
                         const key = timingTrendKey(row)
                         const selectedBar = () =>
                           "id" in row ? selectedStep()?.id === row.id : selectedStep()?.turn === row.turn
+                        const stepTick = () => stepTickOf(timingGranularity(), timingRender().from + index())
                         return (
-                          <button
-                            type="button"
-                            class="oc-trend-bar oc-trend-bar-stack" classList={{ "oc-trend-bar-active": timingHover() === key || selectedBar() }}
-                            title={`${timingTrendLabel(row)} · ${span(Math.max(0, row.wall - row.question - row.delegation))}${row.question > 0 ? ` (${ctx.t("timing.questionExcluded", { value: span(row.question) })})` : ""}${row.delegation > 0 ? ` (${ctx.t("timing.delegationExcluded", { value: span(row.delegation) })})` : ""} · ${fmt(row.rate)} tok/s`}
-                            onMouseEnter={() => hoverTimingRow(key)}
-                            onClick={() => {
-                              hoverTimingRow(key)
-                              const id = trendKeyOfTiming(row)
-                              if (id !== undefined) selectStep(id)
-                            }}
-                          >
-                            <For each={timingSegmentsOf(row)}>
+                          <>
+                            <button
+                              type="button"
+                              class="oc-trend-bar oc-trend-bar-stack" classList={{ "oc-trend-bar-active": timingHover() === key || selectedBar() }}
+                              title={`${timingTrendLabel(row)} · ${span(Math.max(0, row.wall - row.question - row.delegation))}${row.question > 0 ? ` (${ctx.t("timing.questionExcluded", { value: span(row.question) })})` : ""}${row.delegation > 0 ? ` (${ctx.t("timing.delegationExcluded", { value: span(row.delegation) })})` : ""} · ${fmt(row.rate)} tok/s`}
+                              onMouseEnter={() => hoverTimingRow(key)}
+                              onClick={() => {
+                                hoverTimingRow(key)
+                                const id = trendKeyOfTiming(row)
+                                if (id !== undefined) selectStep(id)
+                              }}
+                            >
+                              <For each={timingSegmentsOf(row)}>
                               {(segment) => (
                                 <div
                                   class="oc-ctx-hover"
@@ -192,6 +226,16 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                               )}
                             </For>
                           </button>
+                          <Show when={stepTick()}>
+                            <span
+                              class="oc-trend-step-flag"
+                              style={{ left: `${(timingRender().from + index()) * TREND_PITCH + TREND_BAR - 1}px` }}
+                              aria-hidden="true"
+                            >
+                              <span class="oc-trend-tick-label">{stepTick()}</span>
+                            </span>
+                          </Show>
+                          </>
                         )
                       }}
                     </For>
@@ -206,24 +250,25 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                   </div>
                   <div class="oc-trend-turns" onMouseLeave={() => hoverTimingRow(undefined)}>
                     <For each={timingTrendGroups()}>
-                      {(group) => (
+                      {(group, index) => (
                         <button
                           type="button"
                           class="oc-ctx-hover oc-trend-turn"
-                          classList={{ "oc-trend-turn-active": timingTrendActive()?.turn === group.turn }} style={{ width: `${group.count * (TREND_BAR + TREND_GAP) - TREND_GAP}px` }}
-                          title={
-                            timingGranularity() === "turn"
-                              ? ctx.t("timing.turnLabel", { turn: String(group.turn), steps: String(timingGroupSteps(group)) })
-                              : ctx.t("trend.turnLabel", { turn: String(group.turn), steps: String(group.count) })
-                          }
+                          classList={{ "oc-trend-turn-active": timingTrendActive()?.turn === group.turn }}
+                          tabIndex={index() === turnTabStop() ? 0 : -1}
+                          style={{ width: `${group.count * (TREND_BAR + TREND_GAP) - TREND_GAP}px` }}
+                          title={turnTitle(group)}
+                          aria-label={turnTitle(group)}
+                          onFocus={() => hoverTimingRow(group.key)}
                           onMouseEnter={() => hoverTimingRow(group.key)}
+                          onKeyDown={(event) => moveTurnFocus(event, index())}
                           onClick={() => {
                             const row = timingTrendRows().find((entry) => timingTrendKey(entry) === group.key)
                             const id = row === undefined ? undefined : trendKeyOfTiming(row)
                             if (id !== undefined) selectStep(id)
                           }}
                         >
-                          T{group.turn}
+                          {group.turn}
                         </button>
                       )}
                     </For>
@@ -233,10 +278,20 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
             </div>
             </Show>
             <Show when={timingOverview()}>
-              <div class="oc-row-gap-8">
-                <div class="oc-trend-axis oc-trend-axis-flush">
+              <div class="oc-row-gap-8" ref={(el) => zoom.attachWheel(el)}>
+                <div class="oc-trend-axis oc-trend-axis-flush oc-trend-axis-overview">
                   <For each={timingRibbonAxis()}>{(label) => <span>{label}</span>}</For>
                 </div>
+                <div class="oc-trend-ribbon-main oc-trend-ribbon-scroll" ref={(el) => zoom.attach(el)}>
+                <div class="oc-trend-ribbon-canvas" style={{ width: zoom.width() }}>
+                <div class="oc-trend-ribbon-plot">
+                <For each={overviewTicks()}>
+                  {(tick) => (
+                    <span class="oc-trend-tick" style={{ left: `${tick.x}%` }} aria-hidden="true">
+                      <span class="oc-trend-tick-label">{tick.label}</span>
+                    </span>
+                  )}
+                </For>
                 <svg
                   viewBox={`0 0 1000 ${TREND_HEIGHT}`}
                   preserveAspectRatio="none"
@@ -284,6 +339,36 @@ export function TimingTrendSection(props: TimingTrendSectionProps) {
                     )}
                   </For>
                 </svg>
+                </div>
+                <div class="oc-trend-turns oc-trend-turns-overview" onMouseLeave={() => hoverTimingRow(undefined)}>
+                  <For each={timingTrendGroups()}>
+                    {(group, index) => (
+                      <button
+                        type="button"
+                        class="oc-ctx-hover oc-trend-turn"
+                        classList={{ "oc-trend-turn-active": timingTrendActive()?.turn === group.turn }}
+                        tabIndex={index() === turnTabStop() ? 0 : -1}
+                        style={{ width: `${(group.count / timingTrendRows().length) * 100}%` }}
+                        title={turnTitle(group)}
+                        aria-label={turnTitle(group)}
+                        onFocus={() => hoverTimingRow(group.key)}
+                        onMouseEnter={() => hoverTimingRow(group.key)}
+                        onKeyDown={(event) => moveTurnFocus(event, index())}
+                        onClick={() => {
+                          const row = timingTrendRows().find((entry) => timingTrendKey(entry) === group.key)
+                          const id = row === undefined ? undefined : trendKeyOfTiming(row)
+                          if (id !== undefined) selectStep(id)
+                        }}
+                      >
+                        <Show when={turnLabels()[index()]}>
+                          <span class="oc-trend-turn-label">{group.turn}</span>
+                        </Show>
+                      </button>
+                    )}
+                  </For>
+                </div>
+                </div>
+                </div>
               </div>
             </Show>
           </Show>

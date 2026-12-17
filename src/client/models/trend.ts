@@ -52,6 +52,8 @@ export function createTrendModel(params: TrendModelParams) {
     trendRows().forEach((row, index) => map.set(row.id, index))
     return map
   })
+  const trendTurnRows = createMemo(() => new Map(trendRows().map((row) => [row.turn, row as TokenTurnRow])))
+  const stepByID = createMemo(() => new Map(steps().map((step) => [step.id, step])))
   /** Only the visible bars (plus a pad) are mounted; two spacers keep the full scroll width. */
   const trendRender = createMemo(() => {
     const count = trendRows().length
@@ -109,16 +111,22 @@ export function createTrendModel(params: TrendModelParams) {
   })
   const trendWidth = createMemo(() => Math.max(1, trendRows().length * (TREND_BAR + TREND_GAP) - TREND_GAP))
   const trendSelected = createMemo(() => {
-    const direct = trendRows().find((row) => row.id === selectedID())
-    if (direct) return direct
+    const id = selectedID()
+    if (id !== undefined) {
+      const index = trendIndexOf().get(id)
+      if (index !== undefined) return trendRows()[index]
+    }
     if (granularity() !== "turn") return undefined
     const turn = selectedStep()?.turn
-    return turn === undefined ? undefined : trendRows().find((row) => row.turn === turn)
+    return turn === undefined ? undefined : trendTurnRows().get(turn)
   })
   const trendActive = createMemo(() => {
     const rows = trendRows()
     if (rows.length === 0) return undefined
-    return rows.find((row) => row.id === trendHover()) ?? trendSelected() ?? rows.at(-1)
+    const hovered = trendHover()
+    const hoveredIndex = hovered === undefined ? undefined : trendIndexOf().get(hovered)
+    if (hoveredIndex !== undefined) return rows[hoveredIndex]
+    return trendSelected() ?? rows.at(-1)
   })
   const trendMilestones = createMemo(() =>
     buildMilestones(granularity() === "turn" ? tokenTurns() : tokenSteps(), events(), granularity()),
@@ -208,7 +216,7 @@ export function createTrendModel(params: TrendModelParams) {
         })
   const trendActiveIndex = createMemo(() => {
     const row = trendActive()
-    return row ? trendRows().findIndex((item) => item.id === row.id) : -1
+    return row === undefined ? -1 : trendIndexOf().get(row.id)!
   })
   const trendRibbonMarker = createMemo(() => {
     const index = trendActiveIndex()
@@ -222,7 +230,7 @@ export function createTrendModel(params: TrendModelParams) {
   })
   const trendActiveStep = createMemo(() => {
     const row = trendActive()
-    return row ? steps().find((step) => step.id === row.id) : undefined
+    return row === undefined ? undefined : stepByID().get(row.id)
   })
   const trendCacheRate = createMemo(() => {
     const row = trendActive()
