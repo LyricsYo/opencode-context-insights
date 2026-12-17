@@ -66,6 +66,7 @@ interface CommandUiInit {
   readonly open?: string
   readonly limit?: number
   readonly counts?: Record<string, number>
+  readonly scope?: string
 }
 
 function makeCommandsUi(init: CommandUiInit = {}) {
@@ -96,6 +97,7 @@ function makeCommandsUi(init: CommandUiInit = {}) {
     commandLimit: limit,
     setCommandLimit: setLimit,
     focusCommand: (row: CommandRow) => focused.push(row),
+    stepScope: () => init.scope,
   }
   return { ui, focused, filter, sort, query, program, open, limit }
 }
@@ -132,6 +134,15 @@ describe("CommandsSection", () => {
     assert.equal(container.querySelector(".oc-section-title")?.textContent, "Commands")
     assert.equal(container.querySelector(".oc-hint")?.textContent, "3 runs · 4.2s · 1 failed (33%)")
     assert.match(container.textContent ?? "", /No commands executed in this session/)
+    dispose()
+  })
+
+  test("scopes the hint and empty state to the pinned step", () => {
+    const state = makeCommandsUi({ summary: makeSummary({ runs: 0, failed: 0, totalMs: 0, programs: [] }), scope: "T2 S3" })
+    const { container, dispose } = mount(() => <CommandsSection {...makeProps(state.ui)} />)
+
+    assert.match(container.querySelector(".oc-hint")?.textContent ?? "", /^Through T2 S3 · 0 runs/)
+    assert.match(container.textContent ?? "", /No commands executed up to this step/)
     dispose()
   })
 

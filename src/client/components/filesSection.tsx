@@ -29,7 +29,7 @@ export interface FilesSectionProps {
 
 export function FilesSection(props: FilesSectionProps) {
   const ctx = usePlugin()
-  const { shownFiles, fileKindCounts, fileLimit, setFileOpsLimit, fileOpsLimit, stepStampByID, fileHint, fileFilter, setFileFilter, fileQuery, setFileQuery, fileSort, setFileSort, fileGroups, fileOpen, fileMissing, setFileOpen, focusFileOp, setFileLimit, previewFile } = props.ui
+  const { shownFiles, fileKindCounts, fileLimit, setFileOpsLimit, fileOpsLimit, stepStampByID, fileHint, fileFilter, setFileFilter, fileQuery, setFileQuery, fileSort, setFileSort, fileGroups, fileOpen, fileMissing, setFileOpen, focusFileOp, setFileLimit, previewFile, stepScope } = props.ui
   return (
     <>
         <Section
@@ -82,7 +82,7 @@ export function FilesSection(props: FilesSectionProps) {
             </div>
           }
         >
-          <Show when={fileGroups().length > 0} fallback={<span class="oc-muted">{ctx.t("files.empty")}</span>}>
+          <Show when={fileGroups().length > 0} fallback={<span class="oc-muted">{ctx.t(stepScope() === undefined ? "files.empty" : "files.emptyStep")}</span>}>
             <Show when={shownFiles().length > 0} fallback={<span class="oc-muted">{ctx.t("files.noMatch")}</span>}>
               <For each={shownFiles().slice(0, fileLimit())}>
                 {(file) => {

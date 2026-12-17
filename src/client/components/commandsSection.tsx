@@ -29,12 +29,13 @@ export interface CommandsSectionProps {
 
 export function CommandsSection(props: CommandsSectionProps) {
   const ctx = usePlugin()
-  const { commandShown, stepStampByID, commandLimit, commandProgram, setCommandProgram, commandAttention, focusCommand, commandFilter, setCommandFilter, commandCounts, commandSort, setCommandSort, commandQuery, setCommandQuery, commands, commandOpen, setCommandOpen, setCommandLimit, commandSummary } = props.ui
+  const { commandShown, stepStampByID, commandLimit, commandProgram, setCommandProgram, commandAttention, focusCommand, commandFilter, setCommandFilter, commandCounts, commandSort, setCommandSort, commandQuery, setCommandQuery, commands, commandOpen, setCommandOpen, setCommandLimit, commandSummary, stepScope } = props.ui
   return (
     <>
         <Section
           title={ctx.t("commands.title")}
-          hint={ctx.t("commands.hint", {
+          hint={ctx.t(stepScope() === undefined ? "commands.hint" : "commands.hintStep", {
+            step: stepScope() ?? "",
             runs: String(commandSummary().runs),
             time: span(commandSummary().totalMs),
             failed: String(commandSummary().failed),
@@ -105,7 +106,7 @@ export function CommandsSection(props: CommandsSectionProps) {
             </div>
           }
         >
-          <Show when={commands().length > 0} fallback={<span class="oc-muted">{ctx.t("commands.empty")}</span>}>
+          <Show when={commands().length > 0} fallback={<span class="oc-muted">{ctx.t(stepScope() === undefined ? "commands.empty" : "commands.emptyStep")}</span>}>
             <Show when={commandAttention().length > 0}>
               <div class="oc-command-attention">
                 <span class="oc-attention-kind">{ctx.t("cmds.attention")}</span>

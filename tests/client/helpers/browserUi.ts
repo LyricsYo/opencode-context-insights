@@ -34,6 +34,7 @@ export function makeBrowserUi(overrides: Record<string, unknown> = {}): BrowserU
     filteredEvents: () => [],
     trendRibbonCat: () => undefined,
     header: () => null,
+    stepScope: () => undefined,
   }
   const values = { ...defaults, ...overrides }
   return new Proxy(values, {

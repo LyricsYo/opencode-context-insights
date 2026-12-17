@@ -211,7 +211,23 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     return id === undefined ? undefined : stepsByID().get(id)
   })
   const trendPreviewStep = createMemo(() => steps().find((step) => step.id === trendPreview()))
+  /** Current step: timeline hover preview, else pinned browser step; undefined while live with no hover. */
   const browserStep = createMemo(() => trendPreviewStep() ?? (browserLive() ? undefined : selectedStep()))
+  const stepScopeLabel = createMemo(() => {
+    const step = browserStep()
+    return step === undefined ? undefined : `T${step.turn} S${step.step}`
+  })
+  const messageOrder = createMemo(() => {
+    structureTick()
+    const order = new Map<string, number>()
+    messages().forEach((message, index) => order.set(message.id, index))
+    return order
+  })
+  /** Index of the current step's assistant message; rows up to and including it are in scope. */
+  const stepCutoff = createMemo(() => {
+    const step = browserStep()
+    return step === undefined ? undefined : messageOrder().get(step.id)
+  })
   const headerTime = createMemo(() => {
     const preview = trendPreviewStep()
     if (preview) return preview.at
@@ -451,7 +467,16 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
   const toolScan = createMemo(() =>
     view() === "fleet" ? NO_TOOL_SCAN : (sessionIndex().toolScan as ToolScan),
   )
-  const commands = createMemo(() => toolScan().commands)
+  const allCommands = createMemo(() => toolScan().commands)
+  const commands = createMemo(() => {
+    const cutoff = stepCutoff()
+    if (cutoff === undefined) return allCommands()
+    const order = messageOrder()
+    return allCommands().filter((row) => {
+      const index = order.get(row.messageID)
+      return index !== undefined && index <= cutoff
+    })
+  })
   const files = createMemo(() => toolScan().files)
   const modelReplies = createMemo(() =>
     view() === "overview"
@@ -620,7 +645,16 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     setBrowserFocus(row.id)
     revealBrowserRow(row.id)
   }
-  const fileGroups = createMemo(() => groupFileOps(files(), props.session.directory))
+  const stepFiles = createMemo(() => {
+    const cutoff = stepCutoff()
+    if (cutoff === undefined) return files()
+    const order = messageOrder()
+    return files().filter((op) => {
+      const index = order.get(op.messageID)
+      return index !== undefined && index <= cutoff
+    })
+  })
+  const fileGroups = createMemo(() => groupFileOps(stepFiles(), props.session.directory))
   const commandSummary = createMemo(() => summarizeCommands(commands()))
   const commandMatched = createMemo(() => {
     const needle = commandQuery().trim().toLowerCase()
@@ -655,6 +689,12 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     return commandSort() === "slowest"
       ? rows.sort((left, right) => (right.duration ?? -1) - (left.duration ?? -1) || right.at - left.at)
       : rows.sort((left, right) => right.at - left.at)
+  })
+  // A step change can shrink the program list; drop a program that is no longer in scope so the select and list agree.
+  createEffect(() => {
+    const program = commandProgram()
+    if (program === undefined) return
+    if (!commandSummary().programs.some((entry) => entry.name === program)) setCommandProgram(undefined)
   })
   const commandAttention = createMemo(() => {
     const summary = commandSummary()
@@ -805,7 +845,11 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
   })
   const fileHint = createMemo(() => {
     const totals = fileTotals()
-    const base = ctx.t("files.hint", { count: String(totals.files) })
+    const scope = stepScopeLabel()
+    const base =
+      scope === undefined
+        ? ctx.t("files.hint", { count: String(totals.files) })
+        : ctx.t("files.hintStep", { step: scope, count: String(totals.files) })
     return totals.added + totals.removed > 0 ? `${base} · +${fmt(totals.added)} −${fmt(totals.removed)}` : base
   })
   const share = (value: number) => `${(value / Math.max(1, timing().wall)) * 100}%`
@@ -1220,7 +1264,7 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
   })
 
   const overviewProps: OverviewPanelProps = {
-    loading, tokens, costStats, turnCount, steps, modelReplies, skillLoads, tools, commands,
+    loading, tokens, costStats, turnCount, steps, modelReplies, skillLoads, tools, commands: allCommands,
     fileCounts, sessionIndex, eventCounts, tokenStats, tokenCategories, currentUsed, limit,
     currentView, currentCategories, currentTokens, currentWidth, currentFree, trigger, triggerPct,
     modelInfo, info, outputLimit, currentRunning, children, childrenLimit, setChildrenLimit, fleetHues,
@@ -1249,6 +1293,7 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     trendRibbonCat,
     timingGranularity,
     selectedStep,
+    stepScope: stepScopeLabel,
     browserStep,
     headerLoading,
     browserOpen,
