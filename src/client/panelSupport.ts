@@ -255,8 +255,8 @@ export const visibleWindow = (el: HTMLDivElement, count: number) => {
   return { from, to }
 }
 
-export function revealScrollIndex(el: HTMLDivElement, index: number, count: number) {
-  if (index < 0 || index >= count || el.clientWidth <= 0) return
+export function revealScrollIndex(el: HTMLDivElement, index: number | undefined, count: number) {
+  if (index === undefined || index < 0 || index >= count || el.clientWidth <= 0) return
   const pitch = TREND_BAR + TREND_GAP
   const left = index * pitch
   const right = left + TREND_BAR

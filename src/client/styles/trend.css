@@ -1,3 +1,10 @@
+/* Shared chart header heights; keep the JS-set canvas widths in sync via these offsets. */
+.opencode-context-panel {
+  --oc-trend-step-flag-h: 14px;
+  --oc-trend-tick-h: 15px;
+  --oc-trend-band-h: 24px;
+  --oc-trend-flags-head: 34px;
+}
 .opencode-context-panel .oc-trend-ctl {
   display: flex;
   gap: 6px;
@@ -23,7 +30,7 @@
 .opencode-context-panel .oc-trend-axis {
   width: 48px;
   height: 112px;
-  margin-top: 14px;
+  margin-top: var(--oc-trend-step-flag-h);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
@@ -41,7 +48,7 @@
 }
 .opencode-context-panel .oc-trend-canvas {
   position: relative;
-  padding-top: 14px;
+  padding-top: var(--oc-trend-step-flag-h);
 }
 .opencode-context-panel .oc-trend-plot {
   display: flex;
@@ -54,7 +61,7 @@
   position: absolute;
   left: 0;
   right: 0;
-  top: 14px;
+  top: var(--oc-trend-step-flag-h);
   height: 112px;
   pointer-events: none;
 }
@@ -102,6 +109,24 @@
 .opencode-context-panel .oc-trend-turn-active {
   opacity: 1;
   font-weight: 600;
+}
+.opencode-context-panel .oc-trend-turn:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -1px;
+  opacity: 1;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 999px color-mix(in srgb, currentColor 16%, transparent);
+  position: relative;
+  z-index: 1;
+}
+.opencode-context-panel .oc-trend-turns .oc-trend-turn:nth-child(odd) {
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.opencode-context-panel .oc-trend-turns .oc-trend-turn:nth-child(even) {
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.opencode-context-panel .oc-trend-turn-label {
+  display: inline-block;
 }
 .opencode-context-panel .oc-trend-brief {
   display: flex;
@@ -212,6 +237,9 @@
 .opencode-context-panel .oc-trend-axis-flush {
   margin-top: 0;
 }
+.opencode-context-panel .oc-trend-axis-overview {
+  margin-top: var(--oc-trend-tick-h);
+}
 .opencode-context-panel .oc-trend-axis-left {
   text-align: left;
   width: 46px;
@@ -246,16 +274,16 @@
   opacity: 0.55;
 }
 .opencode-context-panel .oc-trend-canvas-flags {
-  padding-top: 20px;
+  padding-top: var(--oc-trend-flags-head);
 }
 .opencode-context-panel .oc-trend-canvas-flags .oc-trend-grid {
-  top: 20px;
+  top: var(--oc-trend-flags-head);
 }
 .opencode-context-panel .oc-trend-canvas-flags .oc-trend-overlay {
-  top: 20px;
+  top: var(--oc-trend-flags-head);
 }
 .opencode-context-panel .oc-trend-axis-flags {
-  margin-top: 20px;
+  margin-top: var(--oc-trend-flags-head);
 }
 .opencode-context-panel .oc-trend-detail-flags {
   height: 152px;
@@ -264,7 +292,7 @@
 }
 .opencode-context-panel .oc-trend-flags {
   position: absolute;
-  top: -19px;
+  top: calc(1px - var(--oc-trend-flags-head));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -274,8 +302,8 @@
 }
 .opencode-context-panel .oc-trend-flag-pole {
   position: absolute;
-  /* The flag cell is 17px tall at top: -19px, so its bottom edge is at -2px. */
-  top: -2px;
+  /* The 17px flag cell sits at 1px, so its bottom edge is 18px below the canvas top. */
+  top: calc(18px - var(--oc-trend-flags-head));
   bottom: 0;
   left: 50%;
   width: 1px;
@@ -341,9 +369,100 @@
   flex: 1;
   min-width: 0;
 }
+.opencode-context-panel .oc-trend-ribbon-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+.opencode-context-panel .oc-trend-ribbon-canvas {
+  min-width: 100%;
+}
+.opencode-context-panel .oc-trend-ribbon-plot {
+  position: relative;
+  padding-top: var(--oc-trend-tick-h);
+}
+.opencode-context-panel .oc-trend-ribbon-scroll .oc-trend-chart-box {
+  display: block;
+}
+.opencode-context-panel .oc-trend-tick {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-100%);
+  pointer-events: none;
+}
+.opencode-context-panel .oc-trend-tick::after {
+  content: "";
+  position: absolute;
+  top: var(--oc-trend-tick-h);
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.opencode-context-panel .oc-trend-step-flag {
+  position: absolute;
+  top: calc(-1 * var(--oc-trend-step-flag-h));
+  bottom: 0;
+  width: 1px;
+  z-index: 2;
+  pointer-events: none;
+}
+.opencode-context-panel .oc-trend-step-flag::after {
+  content: "";
+  position: absolute;
+  top: var(--oc-trend-step-flag-h);
+  bottom: 0;
+  left: 0;
+  width: 1px;
+  background: color-mix(in srgb, currentColor 22%, transparent);
+}
+.opencode-context-panel .oc-trend-tick-label {
+  position: absolute;
+  top: 0;
+  right: 0;
+  box-sizing: border-box;
+  height: 13px;
+  padding: 0 3px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 6%, transparent);
+  font-size: 10px;
+  line-height: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+.opencode-context-panel .oc-trend-turns-overview {
+  gap: 0;
+  padding-top: 4px;
+}
+.opencode-context-panel .oc-trend-turns-overview .oc-trend-turn {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 0;
+  padding: 1px 2px;
+  border-radius: 2px;
+}
+.opencode-context-panel .oc-zoom-chip {
+  font: inherit;
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  color: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
 .opencode-context-panel .oc-trend-ribbon-band {
   position: relative;
-  height: 24px;
+  height: var(--oc-trend-band-h);
 }
 .opencode-context-panel .oc-ribbon-mark {
   position: absolute;
@@ -454,7 +573,7 @@
   }
 }
 .opencode-context-panel .oc-trend-axis-ribbon {
-  margin-top: 24px;
+  margin-top: calc(var(--oc-trend-tick-h) + var(--oc-trend-band-h));
 }
 .opencode-context-panel .oc-trend-chart-up {
   position: absolute;
@@ -482,7 +601,7 @@
 }
 .opencode-context-panel .oc-trend-overlay {
   position: absolute;
-  top: 14px;
+  top: var(--oc-trend-step-flag-h);
   left: 0;
   pointer-events: none;
   overflow: visible;

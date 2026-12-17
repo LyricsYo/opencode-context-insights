@@ -13,6 +13,8 @@ import { createTimingModel } from "../models/timing.ts"
 import { createBrowserModel } from "../models/browser.ts"
 import { createSessionModel } from "../models/session.ts"
 import { layoutRibbonMilestones, RIBBON_FALLBACK_WIDTH } from "../ribbonLayout.ts"
+import { createOverviewZoom, maxZoomOf } from "../overviewZoom.ts"
+import { overviewTicksOf, stepTickOf, visibleTurnLabels, moveTurnFocus, turnTabStopOf } from "../trendTicks.ts"
 import type { BrowserUi } from "./browserPanel.tsx"
 
 export interface TrendSectionProps {
@@ -37,6 +39,19 @@ export function TrendSection(props: TrendSectionProps) {
   const { steps, turnCount } = props.session
   const { trendRows, trendIndexOf, trendRender, trendMissingCount, trendDeltas, trendLegend, trendMaxima, trendDurationLabels, trendWidth, trendSelected, trendActive, trendRowLabel, trendRibbonMarker, trendActiveDelta, trendActiveNet, trendActiveStep, trendCacheRate, trendBrief, trendGroups, trendDurationLines, trendAxisLabels, trendRibbonAxisLabels, trendRibbon, trendMilestones, trendMilestoneKinds, trendRibbonMilestones } = props.trend
   const { selectStep, hoverTrendRow, measureTrendWindow, focusBrief, setTrendAdaptive, setBrowserRowQuery, setTrendRibbonCat, trendRibbonCat, trendAdaptive, setTrendOverview, granularity, setGranularity, setTrendMode, trendMode, setBrowserFlat, setBrowserOpen, setTrendDuration, trendHover, turnStepCounts, trendDuration, trendOverview, rememberChartScroll } = props.ui
+  const zoom = createOverviewZoom({
+    enabled: () => trendOverview(),
+    maxZoom: (pane) => maxZoomOf(pane, Math.max(1, trendRows().length - 1)),
+    resetOn: () => `${trendOverview()}|${granularity()}|${trendMode()}|${trendRows()[0]?.id ?? ""}`,
+  })
+  const overviewTicks = createMemo(() => overviewTicksOf(trendRows(), granularity()))
+  const turnTabStop = createMemo(() => turnTabStopOf(trendGroups(), trendActive()?.turn))
+  const turnLabels = createMemo(() => {
+    if (!trendOverview()) return []
+    return visibleTurnLabels(trendGroups(), zoom.contentWidth())
+  })
+  const turnTitle = (turn: number, count: number) =>
+    ctx.t("trend.turnLabel", { turn: String(turn), steps: String(turnStepCounts().get(turn) ?? count) })
   const selectedRibbonIndex = () => {
     const row = trendSelected()
     return row === undefined ? undefined : trendIndexOf().get(row.id)
@@ -48,12 +63,16 @@ export function TrendSection(props: TrendSectionProps) {
   const [bandWidth, setBandWidth] = createSignal(0)
   let bandObserver: ResizeObserver | undefined
   const attachBand = (el: HTMLDivElement) => {
-    bandObserver?.disconnect()
     setBandWidth(el.clientWidth)
     if (typeof ResizeObserver === "undefined") return
     bandObserver = new ResizeObserver(() => setBandWidth(el.clientWidth))
     bandObserver.observe(el)
   }
+  createEffect(() => {
+    if (trendOverview()) return
+    bandObserver?.disconnect()
+    bandObserver = undefined
+  })
   onCleanup(() => bandObserver?.disconnect())
   const [milestoneFilter, setMilestoneFilter] = createSignal<ReadonlySet<MilestoneKind>>(new Set())
   const filteringKinds = () => milestoneFilter().size > 0
@@ -332,6 +351,7 @@ export function TrendSection(props: TrendSectionProps) {
                 <button
                   type="button"
                   class="oc-ctx-hover oc-segment-btn" classList={{ "oc-segment-btn-on": trendOverview() }}
+                  title={ctx.t("trend.overviewTip")}
                   onClick={() => {
                     const on = !trendOverview()
                     setTrendOverview(on)
@@ -340,6 +360,17 @@ export function TrendSection(props: TrendSectionProps) {
                 >
                   {ctx.t("trend.overview")}
                 </button>
+                <Show when={trendOverview() && zoom.zoomed()}>
+                  <button
+                    type="button"
+                    class="oc-ctx-hover oc-zoom-chip"
+                    title={ctx.t("trend.zoomReset")}
+                    aria-label={`${zoom.label()} · ${ctx.t("trend.zoomReset")}`}
+                    onClick={zoom.reset}
+                  >
+                    {zoom.label()}
+                  </button>
+                </Show>
               </span>
               <span class="oc-trend-ctl">
                 <span class="oc-segment">
@@ -584,33 +615,45 @@ export function TrendSection(props: TrendSectionProps) {
                     <For each={trendRows().slice(trendRender().from, trendRender().to + 1)}>
                       {(row) => {
                         const at = () => trendIndexOf().get(row.id) ?? 0
+                        const stepTick = () => stepTickOf(granularity(), at())
                         return (
-                          <TrendChartBar
-                            row={row}
-                            label={trendRowLabel(row)}
-                            delta={trendDeltas()[at()]}
-                            mode={trendMode()}
-                            maxTotal={trendMaxima().maxTotal}
-                            maxUp={trendMaxima().maxUp}
-                            maxDown={trendMaxima().maxDown}
-                            selected={trendSelected()?.id === row.id}
-                            hovered={trendHover() === row.id}
-                            tabIndex={barTabID() === row.id ? 0 : -1}
-                            rowIndex={at()}
-                            rowCount={trendRows().length}
-                            milestones={filteredMilestones().get(row.id)}
-                            onHover={hoverTrendRow}
-                            onFocus={() => setBarFocusID(row.id)}
-                            onFocusIndex={focusBarAt}
-                            onSelect={selectStep}
-                            onPick={(category) => {
-                              selectStep(row.id)
-                              setBrowserFlat(false)
-                              setBrowserOpen(category)
-                              setBrowserRowQuery("")
-                              props.scrollToBrowser()
-                            }}
-                          />
+                          <>
+                            <TrendChartBar
+                              row={row}
+                              label={trendRowLabel(row)}
+                              delta={trendDeltas()[at()]}
+                              mode={trendMode()}
+                              maxTotal={trendMaxima().maxTotal}
+                              maxUp={trendMaxima().maxUp}
+                              maxDown={trendMaxima().maxDown}
+                              selected={trendSelected()?.id === row.id}
+                              hovered={trendHover() === row.id}
+                              tabIndex={barTabID() === row.id ? 0 : -1}
+                              rowIndex={at()}
+                              rowCount={trendRows().length}
+                              milestones={filteredMilestones().get(row.id)}
+                              onHover={hoverTrendRow}
+                              onFocus={() => setBarFocusID(row.id)}
+                              onFocusIndex={focusBarAt}
+                              onSelect={selectStep}
+                              onPick={(category) => {
+                                selectStep(row.id)
+                                setBrowserFlat(false)
+                                setBrowserOpen(category)
+                                setBrowserRowQuery("")
+                                props.scrollToBrowser()
+                              }}
+                            />
+                            <Show when={stepTick()}>
+                              <span
+                                class="oc-trend-step-flag"
+                                style={{ left: `${at() * TREND_PITCH + TREND_BAR - 1}px` }}
+                                aria-hidden="true"
+                              >
+                                <span class="oc-trend-tick-label">{stepTick()}</span>
+                              </span>
+                            </Show>
+                          </>
                         )
                       }}
                     </For>
@@ -658,19 +701,21 @@ export function TrendSection(props: TrendSectionProps) {
                   </Show>
                   <div class="oc-trend-turns" style={{ width: `${trendWidth()}px` }} onMouseLeave={() => hoverTrendRow(undefined)}>
                     <For each={trendGroups()}>
-                      {(group) => (
+                      {(group, index) => (
                         <button
                           type="button"
                           class="oc-ctx-hover oc-trend-turn"
-                          classList={{ "oc-trend-turn-active": trendActive()?.turn === group.turn }} style={{ width: `${group.count * (TREND_BAR + TREND_GAP) - TREND_GAP}px` }}
-                          title={ctx.t("trend.turnLabel", {
-                            turn: String(group.turn),
-                            steps: String(turnStepCounts().get(group.turn) ?? group.count),
-                          })}
+                          classList={{ "oc-trend-turn-active": trendActive()?.turn === group.turn }}
+                          tabIndex={index() === turnTabStop() ? 0 : -1}
+                          style={{ width: `${group.count * (TREND_BAR + TREND_GAP) - TREND_GAP}px` }}
+                          title={turnTitle(group.turn, group.count)}
+                          aria-label={turnTitle(group.turn, group.count)}
+                          onFocus={() => hoverTrendRow(group.id)}
                           onMouseEnter={() => hoverTrendRow(group.id)}
+                          onKeyDown={(event) => moveTurnFocus(event, index())}
                           onClick={() => selectStep(group.id)}
                         >
-                          T{group.turn}
+                          {group.turn}
                         </button>
                       )}
                     </For>
@@ -685,11 +730,20 @@ export function TrendSection(props: TrendSectionProps) {
             </div>
             </Show>
             <Show when={trendOverview()}>
-              <div class="oc-row-gap-8">
+              <div class="oc-row-gap-8" ref={(el) => zoom.attachWheel(el)}>
                 <div class="oc-trend-axis oc-trend-axis-flush oc-trend-axis-ribbon">
                   <For each={trendRibbonAxisLabels()}>{(label) => <span>{label}</span>}</For>
                 </div>
-                <div class="oc-trend-ribbon-main">
+                <div class="oc-trend-ribbon-main oc-trend-ribbon-scroll" ref={(el) => zoom.attach(el)}>
+                  <div class="oc-trend-ribbon-canvas" style={{ width: zoom.width() }}>
+                  <div class="oc-trend-ribbon-plot">
+                  <For each={overviewTicks()}>
+                    {(tick) => (
+                      <span class="oc-trend-tick" style={{ left: `${tick.x}%` }} aria-hidden="true">
+                        <span class="oc-trend-tick-label">{tick.label}</span>
+                      </span>
+                    )}
+                  </For>
                   <div
                     class="oc-trend-ribbon-band"
                     ref={attachBand}
@@ -891,6 +945,31 @@ export function TrendSection(props: TrendSectionProps) {
                       )}
                     </For>
                   </svg>
+                  </div>
+                  <div class="oc-trend-turns oc-trend-turns-overview" onMouseLeave={() => hoverTrendRow(undefined)}>
+                    <For each={trendGroups()}>
+                      {(group, index) => (
+                        <button
+                          type="button"
+                          class="oc-ctx-hover oc-trend-turn"
+                          classList={{ "oc-trend-turn-active": trendActive()?.turn === group.turn }}
+                          tabIndex={index() === turnTabStop() ? 0 : -1}
+                          style={{ width: `${(group.count / trendRows().length) * 100}%` }}
+                          title={turnTitle(group.turn, group.count)}
+                          aria-label={turnTitle(group.turn, group.count)}
+                          onFocus={() => hoverTrendRow(group.id)}
+                          onMouseEnter={() => hoverTrendRow(group.id)}
+                          onKeyDown={(event) => moveTurnFocus(event, index())}
+                          onClick={() => selectStep(group.id)}
+                        >
+                          <Show when={turnLabels()[index()]}>
+                            <span class="oc-trend-turn-label">{group.turn}</span>
+                          </Show>
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                  </div>
                 </div>
               </div>
               <div class="oc-muted">

@@ -210,7 +210,10 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     const id = selectedID()
     return id === undefined ? undefined : stepsByID().get(id)
   })
-  const trendPreviewStep = createMemo(() => steps().find((step) => step.id === trendPreview()))
+  const trendPreviewStep = createMemo(() => {
+    const id = trendPreview()
+    return id === undefined ? undefined : stepsByID().get(id)
+  })
   /** Current step: timeline hover preview, else pinned browser step; undefined while live with no hover. */
   const browserStep = createMemo(() => trendPreviewStep() ?? (browserLive() ? undefined : selectedStep()))
   const stepScopeLabel = createMemo(() => {
@@ -302,7 +305,7 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
     tokenSteps, tokenTurns, turnStepCounts, steps, messages, events,
     trendMode, trendHover, trendWindow, trendAdaptive,
   })
-  const { trendRows, trendSelected, clearBriefCache } = trendModel
+  const { trendRows, trendIndexOf, trendSelected, clearBriefCache } = trendModel
   let trendScroll: HTMLDivElement | undefined
   let trendObserver: ResizeObserver | undefined
   let trendCount: number | undefined
@@ -339,7 +342,7 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
   const timingModel = createTimingModel({
     ctx, view, sessionIndex, timingGranularity, timingWindow, timingAdaptive, timingHover, selectedStep,
   })
-  const { stepTiming, timingTrendRows, timingTrendKey, timingSelected } = timingModel
+  const { stepTiming, timingTrendRows, timingTrendKey, timingKeyIndex, timingSelected } = timingModel
   let timingScroll: HTMLDivElement | undefined
   let timingObserver: ResizeObserver | undefined
   let timingCount: number | undefined
@@ -372,39 +375,47 @@ export function ContextView(props: PanelProps) {  const ctx = usePlugin()
       measureTimingWindow(el)
     })
   }
+  const timingKeyByTurnStep = createMemo(() => {
+    const map = new Map<string, string>()
+    for (const row of stepTiming()) map.set(`${row.turn}:${row.step}`, row.id)
+    return map
+  })
+  const trendIDByTurn = createMemo(() => {
+    const map = new Map<number, string>()
+    for (const row of tokenTurns()) map.set(row.turn, row.id)
+    return map
+  })
   const timingKeyOfTrend = (row: TokenStepRow | TokenTurnRow) => {
     if (timingGranularity() === "turn") return `turn:${row.turn}`
-    if ("step" in row) {
-      return stepTiming().find((entry) => entry.turn === row.turn && entry.step === row.step)?.id
-    }
+    if ("step" in row) return timingKeyByTurnStep().get(`${row.turn}:${row.step}`)
     // A turn row carries its last step's id, which always has a timing row.
     return row.id
   }
   const trendKeyOfTiming = (row: StepTimingRow | TurnTimingRow) => {
-    if (granularity() === "turn") return tokenTurns().find((entry) => entry.turn === row.turn)?.id
+    if (granularity() === "turn") return trendIDByTurn().get(row.turn)
     if ("id" in row) return row.id
-    return tokenTurns().find((entry) => entry.turn === row.turn)?.id
+    return trendIDByTurn().get(row.turn)
   }
   const revealTrend = (id: string | undefined) => {
     if (id === undefined || trendOverview() || trendScroll === undefined) return
-    const rows = trendRows()
-    revealScrollIndex(trendScroll, rows.findIndex((row) => row.id === id), rows.length)
+    revealScrollIndex(trendScroll, trendIndexOf().get(id), trendRows().length)
   }
   const revealTiming = (key: string | undefined) => {
     if (key === undefined || timingOverview() || timingScroll === undefined) return
-    const rows = timingTrendRows()
-    revealScrollIndex(timingScroll, rows.findIndex((row) => timingTrendKey(row) === key), rows.length)
+    revealScrollIndex(timingScroll, timingKeyIndex().get(key), timingTrendRows().length)
   }
   const hoverTrendRow = (id: string | undefined) => {
     setTrendHover(id)
-    const row = id === undefined ? undefined : trendRows().find((entry) => entry.id === id)
+    const index = id === undefined ? undefined : trendIndexOf().get(id)
+    const row = index === undefined ? undefined : trendRows()[index]
     const key = row ? timingKeyOfTrend(row) : undefined
     setTimingHover(key)
     revealTiming(key)
   }
   const hoverTimingRow = (key: string | undefined) => {
     setTimingHover(key)
-    const row = key === undefined ? undefined : timingTrendRows().find((entry) => timingTrendKey(entry) === key)
+    const index = key === undefined ? undefined : timingKeyIndex().get(key)
+    const row = index === undefined ? undefined : timingTrendRows()[index]
     const id = row ? trendKeyOfTiming(row) : undefined
     setTrendHover(id)
     revealTrend(id)

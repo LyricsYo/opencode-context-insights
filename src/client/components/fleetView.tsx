@@ -1,8 +1,9 @@
-import { For, Index, Show, createEffect, createSignal, onCleanup, onMount } from "solid-js"
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js"
 import { usePlugin } from "@opencode/plugin/gui"
 import { span, stamp } from "../../shared/report.ts"
 import { fleetPositionOf, fleetTimeAt, type FleetTimeline } from "../../shared/fleet.ts"
 import { FLEET_BODY_MAX_H, FLEET_LABEL_W, FLEET_PX_PER_SECOND, FLEET_ROW_H, fleetAxisLabel, fleetHue, fleetStatusColor, fleetTickPosition } from "../fleetModel.ts"
+import { createOverviewZoom, maxZoomFor } from "../overviewZoom.ts"
 import { Dot } from "./section.tsx"
 import { FleetAvatar } from "./fleetAvatar.tsx"
 
@@ -17,6 +18,11 @@ export function FleetTimelineView(props: {
   onPick: (id: string) => void
 }) {
   const ctx = usePlugin()
+  const zoom = createOverviewZoom({
+    enabled: () => props.fit === "overview",
+    maxZoom: (pane) => maxZoomFor(pane, (props.timeline.active / 1000) * FLEET_PX_PER_SECOND),
+    resetOn: () => `${props.fit}|${props.timeline.start}`,
+  })
   const duration = () => Math.max(1, props.timeline.end - props.timeline.start)
   const pct = (at: number) => fleetPositionOf(props.timeline, at) * 100
   const axis = (at: number) => fleetAxisLabel(at, duration())
@@ -63,22 +69,21 @@ export function FleetTimelineView(props: {
       Math.round((props.timeline.active / 1000) * FLEET_PX_PER_SECOND),
     )
   const adaptive = () => props.fit === "adaptive"
-  const axisWidth = () => (adaptive() ? trackWidth() : trackViewport())
-  const headerWidth = () => (adaptive() ? `${trackWidth()}px` : "100%")
+  const canvasWidth = () => (adaptive() ? trackWidth() : trackViewport() * zoom.zoom())
+  const headerWidth = () => (adaptive() ? `${trackWidth()}px` : zoom.width())
   // The body must not set a measured pixel width: at the viewport edge a 1px rounding difference
   // toggles its horizontal scrollbar, which toggles the vertical one, which changes the measured
   // width again. `max(100%, ...)` lets the browser resolve the exact-fit case without a scrollbar.
   const bodyWidth = () =>
-    adaptive() ? `max(100%, ${Math.round((props.timeline.active / 1000) * FLEET_PX_PER_SECOND)}px)` : "100%"
+    adaptive() ? `max(100%, ${Math.round((props.timeline.active / 1000) * FLEET_PX_PER_SECOND)}px)` : zoom.width()
   const bodyHeight = () => {
-    if (!adaptive()) return rowsHeight()
-    const fit = Math.min(rowsHeight(), FLEET_BODY_MAX_H)
+    const rows = rowsHeight()
+    if (!adaptive()) return zoom.zoomed() ? rows + scrollbarH() : rows
+    const fit = Math.min(rows, FLEET_BODY_MAX_H)
     // When every row fits, give the horizontal scrollbar its own strip instead of letting it
     // cover the bottom lane. When rows already scroll, the scrollbar overlaps only scrollable
     // space and adding its height would push the card past the section limit.
-    return rowsHeight() <= FLEET_BODY_MAX_H
-      ? Math.min(FLEET_BODY_MAX_H, fit + scrollbarH())
-      : fit
+    return rows <= FLEET_BODY_MAX_H ? Math.min(FLEET_BODY_MAX_H, fit + scrollbarH()) : fit
   }
   const labelsHeight = () => Math.min(bodyHeight(), trackViewportH() || bodyHeight())
   // Refs are assigned during render, so the effect and the scroll handler always see them.
@@ -107,8 +112,8 @@ export function FleetTimelineView(props: {
         // Put the row (its name in the fixed label column) at the top of the lane list.
         fleetBodyEl.scrollTop = index * FLEET_ROW_H
         // Start the horizontal axis at this agent's beginning.
-        if (adaptive()) {
-          const start = fleetPositionOf(props.timeline, row.start) * trackWidth()
+        if (adaptive() || zoom.zoomed()) {
+          const start = fleetPositionOf(props.timeline, row.start) * canvasWidth()
           fleetBodyEl.scrollLeft = Math.max(0, Math.round(start - 16))
         }
         syncTimelineScroll()
@@ -121,12 +126,17 @@ export function FleetTimelineView(props: {
       props.onFocusDone?.()
     })
   })
-  const axisTicks = () => {
-    const count = Math.max(3, Math.min(21, Math.round(axisWidth() / 150)))
+  const axisTickCount = createMemo(() => Math.max(3, Math.min(21, Math.round(canvasWidth() / 150))))
+  const axisTicks = createMemo(() => {
+    const count = axisTickCount()
     return Array.from({ length: count }, (_, index) => {
       const position = index / (count - 1)
       return { at: fleetTimeAt(props.timeline, position), position }
     })
+  })
+  const attachBody = (el: HTMLDivElement) => {
+    fleetBodyEl = el
+    zoom.attach(el)
   }
   return (
     <div class="oc-fleet-timeline" style={{ ...(adaptive() ? {} : { "max-height": "none" }) }}>
@@ -175,19 +185,19 @@ export function FleetTimelineView(props: {
           </div>
         </div>
 
-        <div class="oc-fleet-timeline-plot">
+        <div class="oc-fleet-timeline-plot" ref={(el) => zoom.attachWheel(el)}>
           <div ref={(el) => (fleetHeaderEl = el)} class="oc-fleet-timeline-header">
             <div class="oc-fleet-timeline-canvas" style={{ width: headerWidth() }}>
               <div class="oc-fleet-timeline-axis-track">
-              <For each={axisTicks()}>
+              <Index each={axisTicks()}>
                 {(tick, index) => (
                   <span
-                    class="oc-fleet-timeline-tick" style={{ ...fleetTickPosition(index(), axisTicks().length, tick.position) }}
+                    class="oc-fleet-timeline-tick" style={{ ...fleetTickPosition(index, axisTickCount(), tick().position) }}
                   >
-                    {axis(tick.at)}
+                    {axis(tick().at)}
                   </span>
                 )}
-              </For>
+              </Index>
             </div>
 
             <div class="oc-fleet-timeline-parallel-track">
@@ -218,15 +228,15 @@ export function FleetTimelineView(props: {
           </div>
 
           <div
-            ref={(el) => (fleetBodyEl = el)}
-            class="oc-fleet-timeline-body-scroll" style={{ height: `${bodyHeight()}px`, ...(adaptive() ? {} : { overflow: "hidden" }) }}
+            ref={attachBody}
+            class="oc-fleet-timeline-body-scroll" style={{ height: `${bodyHeight()}px`, ...(adaptive() ? {} : { overflow: zoom.zoomed() ? "auto" : "hidden" }) }}
             onScroll={syncTimelineScroll}
           >
             <div class="oc-fleet-timeline-canvas" style={{ width: bodyWidth() }}>
               <div class="oc-fleet-timeline-lanes" style={{ height: `${rowsHeight()}px` }}>
-              <For each={axisTicks()}>
-                {(tick) => <div class="oc-fleet-timeline-grid" style={{ left: `${tick.position * 100}%` }} />}
-              </For>
+              <Index each={axisTicks()}>
+                {(tick) => <div class="oc-fleet-timeline-grid" style={{ left: `${tick().position * 100}%` }} />}
+              </Index>
               <For each={props.timeline.segments.slice(1)}>
                 {(segment) => (
                   <Show when={segment.gap >= 60_000}>
@@ -303,6 +313,17 @@ export function FleetTimelineView(props: {
         <span class="oc-fleet-timeline-hint" title={ctx.t("fleet.timelineHint")}>
           {ctx.t("fleet.timelineHint")}
         </span>
+        <Show when={!adaptive() && zoom.zoomed()}>
+          <button
+            type="button"
+            class="oc-ctx-hover oc-zoom-chip"
+            title={ctx.t("trend.zoomReset")}
+            aria-label={`${zoom.label()} · ${ctx.t("trend.zoomReset")}`}
+            onClick={zoom.reset}
+          >
+            {zoom.label()}
+          </button>
+        </Show>
       </div>
     </div>
   )

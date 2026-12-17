@@ -10,6 +10,8 @@ import {
 } from "../helpers/fleetUi.ts"
 import type { FleetTimeline } from "../../../src/shared/fleet.ts"
 import { mount } from "../helpers/mount.tsx"
+import { nextFrame, setZoomBox, wheelEvent } from "../helpers/zoom.ts"
+import { createSignal } from "solid-js"
 
 const MINUTE = 60_000
 
@@ -167,6 +169,113 @@ describe("FleetTimelineView", () => {
     assert.equal(links[0].getAttribute("opacity"), "0.1")
     assert.equal(container.querySelector(".oc-fleet-timeline-now"), null)
     dispose()
+  })
+
+  test("zooms the overview timeline around the pointer, pans and resets from the ×N chip", async () => {
+    const timeline = richTimeline()
+    const { container, dispose } = mount(() => (
+      <FleetTimelineView timeline={timeline} fit="overview" onHover={() => {}} onPick={() => {}} />
+    ))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    const body = container.querySelector<HTMLElement>(".oc-fleet-timeline-body-scroll")!
+    const headerCanvas = container.querySelector<HTMLElement>(".oc-fleet-timeline-header .oc-fleet-timeline-canvas")!
+    const bodyCanvas = container.querySelector<HTMLElement>(".oc-fleet-timeline-body-scroll .oc-fleet-timeline-canvas")!
+    assert.equal(headerCanvas.style.width, "100%")
+    assert.equal(bodyCanvas.style.width, "100%")
+    assert.equal(body.style.overflow, "hidden")
+    assert.equal(container.querySelector(".oc-zoom-chip"), null)
+
+    setZoomBox(body, 400)
+    const firstTick = container.querySelector<HTMLElement>(".oc-fleet-timeline-tick")!
+    const firstGrid = container.querySelector<HTMLElement>(".oc-fleet-timeline-grid")!
+    body.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+    await nextFrame()
+    assert.ok(parseFloat(headerCanvas.style.width) > 100)
+    assert.equal(headerCanvas.style.width, bodyCanvas.style.width)
+    assert.equal(container.querySelector(".oc-fleet-timeline-tick"), firstTick, "ticks are reused across zoom")
+    assert.equal(container.querySelector(".oc-fleet-timeline-grid"), firstGrid, "grid lines are reused across zoom")
+    assert.equal(body.style.overflow, "auto")
+    const chip = container.querySelector<HTMLButtonElement>(".oc-zoom-chip")!
+    assert.ok(chip)
+    assert.match(chip.textContent ?? "", /^×\d/)
+
+    const before = body.scrollLeft
+    body.dispatchEvent(wheelEvent({ deltaY: 100, shiftKey: true }))
+    assert.ok(body.scrollLeft > before)
+    body.dispatchEvent(new Event("scroll"))
+    const header = container.querySelector<HTMLElement>(".oc-fleet-timeline-header")!
+    assert.equal(header.scrollLeft, body.scrollLeft)
+
+    chip.click()
+    assert.equal(headerCanvas.style.width, "100%")
+    assert.equal(bodyCanvas.style.width, "100%")
+    assert.equal(body.style.overflow, "hidden")
+    assert.equal(container.querySelector(".oc-zoom-chip"), null)
+
+    header.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+    await nextFrame()
+    assert.ok(parseFloat(headerCanvas.style.width) > 100)
+    dispose()
+  })
+
+  test("keeps native wheel scrolling in adaptive mode and focuses into a zoomed overview", async () => {
+    const adaptive = mount(() => (
+      <FleetTimelineView timeline={richTimeline()} fit="adaptive" onHover={() => {}} onPick={() => {}} />
+    ))
+    const adaptiveBody = adaptive.container.querySelector<HTMLElement>(".oc-fleet-timeline-body-scroll")!
+    setZoomBox(adaptiveBody, 400)
+    const widthBefore = adaptive.container.querySelector<HTMLElement>(
+      ".oc-fleet-timeline-body-scroll .oc-fleet-timeline-canvas",
+    )!.style.width
+    adaptiveBody.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+    assert.equal(
+      adaptive.container.querySelector<HTMLElement>(".oc-fleet-timeline-body-scroll .oc-fleet-timeline-canvas")!.style.width,
+      widthBefore,
+    )
+    assert.equal(adaptive.container.querySelector(".oc-zoom-chip"), null)
+    adaptive.dispose()
+
+    class FakeObserver {
+      static last: FakeObserver | undefined
+      readonly callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+        FakeObserver.last = this
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    const previous = globalThis.ResizeObserver
+    globalThis.ResizeObserver = FakeObserver as unknown as typeof ResizeObserver
+    const [focus, setFocus] = createSignal<string>()
+    try {
+      const { container, dispose } = mount(() => (
+        <FleetTimelineView
+          timeline={richTimeline()}
+          fit="overview"
+          focus={focus()}
+          onFocusDone={() => setFocus(undefined)}
+          onHover={() => {}}
+          onPick={() => {}}
+        />
+      ))
+      FakeObserver.last!.callback(
+        [{ contentRect: { width: 400, height: 100 } }] as unknown as ResizeObserverEntry[],
+        FakeObserver.last as unknown as ResizeObserver,
+      )
+      const body = container.querySelector<HTMLElement>(".oc-fleet-timeline-body-scroll")!
+      setZoomBox(body, 400)
+      body.dispatchEvent(wheelEvent({ deltaY: -200, clientX: 100 }))
+      await nextFrame()
+      setFocus("ses_b")
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assert.ok(body.scrollLeft > 0)
+      assert.equal(body.scrollTop, 24)
+      dispose()
+    } finally {
+      globalThis.ResizeObserver = previous
+    }
   })
 
   test("reserves a strip for the horizontal scrollbar only when every row fits", async () => {
