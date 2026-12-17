@@ -43,6 +43,8 @@ export interface BrowserUi {
   readonly trendRibbonCat: Accessor<Category | undefined>
   readonly timingGranularity: (...args: any[]) => any
   readonly selectedStep: (...args: any[]) => any
+  /** Label of the current step (hover preview or pinned step) like `T1 S2`, or undefined while live. */
+  readonly stepScope: Accessor<string | undefined>
   readonly browserStep: (...args: any[]) => any
   readonly headerLoading: (...args: any[]) => any
   readonly browserOpen: (...args: any[]) => any

@@ -753,6 +753,79 @@ describe("ContextView", () => {
     view.dispose()
   })
 
+  test("shows file activity and commands cumulatively through the current step", async () => {
+    const view = setup({ rpc: richRpc() })
+    await settle()
+    click(tab(view.container, "Details"))
+    await settle()
+    await settle()
+
+    const select = view.container.querySelector<HTMLSelectElement>(".oc-select")
+    assert.ok(select)
+    const fileTitles = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".oc-file-row")].map((row) => row.title)
+    const commandPreviews = () =>
+      [...view.container.querySelectorAll<HTMLElement>(".oc-command-row .oc-command-preview")].map(
+        (node) => node.textContent,
+      )
+
+    choose(select, "a1")
+    await settle()
+    assert.deepEqual(fileTitles(), ["src/app.ts"])
+    assert.deepEqual(commandPreviews(), ["pnpm test"])
+    assert.match(view.container.textContent ?? "", /Through T1 S1 · 1 files/)
+    assert.match(view.container.textContent ?? "", /Through T1 S1 · 1 runs/)
+
+    choose(select, "a2")
+    await settle()
+    assert.ok(fileTitles().includes("src/app.ts"))
+    assert.ok(fileTitles().includes("docs/new.md"))
+    assert.ok(!fileTitles().includes("late/file.ts"))
+    assert.ok(commandPreviews().includes("pnpm test"))
+    assert.ok(commandPreviews().includes("git status"))
+    assert.ok(!commandPreviews().includes("ls"))
+    assert.match(view.container.textContent ?? "", /Through T2 S1 · \d+ files/)
+
+    choose(select, "a3")
+    await settle()
+    assert.ok(fileTitles().includes("docs/new.md"))
+    assert.ok(!fileTitles().includes("late/file.ts"))
+    assert.ok(!commandPreviews().includes("ls"))
+
+    choose(select, "live")
+    await settle()
+    assert.ok(fileTitles().includes("late/file.ts"))
+    assert.ok(commandPreviews().includes("ls"))
+    view.dispose()
+  })
+
+  test("clears a program filter that the scoped step no longer contains", async () => {
+    const view = setup({ rpc: richRpc() })
+    await settle()
+    click(tab(view.container, "Details"))
+    await settle()
+    await settle()
+
+    const program = view.container.querySelector<HTMLSelectElement>(".oc-select-narrow")
+    assert.ok(program)
+    choose(program, "git")
+    await settle()
+    assert.equal(panelMemoryOf("ses_test").ui.commandProgram, "git")
+
+    const select = view.container.querySelector<HTMLSelectElement>(".oc-select")
+    assert.ok(select)
+    choose(select, "a1")
+    await settle()
+    assert.equal(panelMemoryOf("ses_test").ui.commandProgram, undefined)
+    assert.deepEqual(
+      [...view.container.querySelectorAll<HTMLElement>(".oc-command-row .oc-command-preview")].map(
+        (node) => node.textContent,
+      ),
+      ["pnpm test"],
+    )
+    view.dispose()
+  })
+
   test("drives the browser select, flat mode, grouping and row reveals", async () => {
     const view = setup({ rpc: richRpc() })
     await settle()
@@ -869,6 +942,10 @@ describe("ContextView", () => {
     click(op)
     await settle()
 
+    const browserSelect = view.container.querySelector<HTMLSelectElement>(".oc-select")
+    assert.ok(browserSelect)
+    choose(browserSelect, "live")
+    await settle()
     const command = view.container.querySelector<HTMLButtonElement>(".oc-command-time")
     assert.ok(command)
     click(command)

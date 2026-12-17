@@ -56,6 +56,7 @@ interface FilesUiInit {
   readonly stamps?: Map<string, { turn: number; step: number }>
   readonly limit?: number
   readonly opsLimit?: number
+  readonly scope?: string
 }
 
 function makeFilesUi(init: FilesUiInit = {}) {
@@ -88,6 +89,7 @@ function makeFilesUi(init: FilesUiInit = {}) {
     fileMissing: () => init.missing ?? new Map(),
     focusFileOp: (messageID: string, path: string) => focused.push({ messageID, path }),
     previewFile: (path: string) => previews.push(path),
+    stepScope: () => init.scope,
   }
   return { ui, focused, previews, filter, query, sort, open, limit, opsLimit }
 }
@@ -151,6 +153,15 @@ describe("FilesSection", () => {
 
     click(filterButtons[3])
     assert.equal(state.filter(), "search")
+    dispose()
+  })
+
+  test("explains an empty scoped step", () => {
+    const state = makeFilesUi({ hint: "Through T1 S1 · 0 files", scope: "T1 S1" })
+    const { container, dispose } = mount(() => <FilesSection {...makeProps(state.ui)} />)
+
+    assert.equal(container.querySelector(".oc-hint")?.textContent, "Through T1 S1 · 0 files")
+    assert.match(container.textContent ?? "", /No file operations up to this step/)
     dispose()
   })
 
