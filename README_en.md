@@ -32,7 +32,7 @@ Or add it to the global `~/.config/opencode/opencode.json(c)`; OpenCode installs
 }
 ```
 
-Pin a version with `opencode-context-insights@0.2.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
+Pin a version with `opencode-context-insights@0.3.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
 
 Requires **OpenCode 2.2.6 or newer**. Desktop reads the global config; an entry in a project config only affects windows for that project. The web build (OpenCode in a browser) never loads the GUI part and only sees the server RPC.
 
