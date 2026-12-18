@@ -6,9 +6,12 @@ import { HOST_CONTRACT } from "../shared/host.ts"
 import { ContextRpc, HEADERS_MANY_MAX } from "../shared/rpc.ts"
 import { HEADER_STORAGE_VERSION } from "./headers/schema.ts"
 import { createHeaderStore } from "./headers/store.ts"
+import { createAnalyzer } from "./analyzer.ts"
+import { jsonSafe } from "./json.ts"
 import { createSnapshotStore } from "./snapshots.ts"
 
 const HEADERS_MANY_CONCURRENCY = 8
+
 
 /** Deduped, capped request IDs: a stale client cannot turn one call into unbounded work. */
 function wantedIDs(ids: readonly string[]): string[] {
@@ -28,6 +31,7 @@ export default Plugin.define({
   async setup(ctx) {
     const snapshots = createSnapshotStore()
     const headers = createHeaderStore(ctx.storage)
+    const analyzer = createAnalyzer({ ctx, headers, snapshots })
 
     await ctx.session.hook("context", async (event) => {
       snapshots.set(event.sessionID, {
@@ -57,11 +61,11 @@ export default Plugin.define({
       }),
       prices: async () => {
         const book = await loadPriceBook()
-        return {
+        return jsonSafe({
           entries: book?.entries ?? [],
           ready: book !== undefined,
           version: priceBookVersion(),
-        }
+        })
       },
       snapshot: async (input) => ({
         snapshot: snapshots.get((input as { sessionID: string }).sessionID) ?? null,
@@ -91,6 +95,12 @@ export default Plugin.define({
         }
         return { headers: Object.fromEntries(entries) }
       },
+      report: async (input) => jsonSafe(await analyzer.report(input)),
+      browser: async (input) => jsonSafe(await analyzer.browser(input)),
+      browserRow: async (input) => jsonSafe(await analyzer.browserRow(input)),
+      brief: async (input) => jsonSafe(await analyzer.brief(input)),
+      fleet: async (input) => jsonSafe(await analyzer.fleet(input)),
+      commandDetail: async (input) => jsonSafe(await analyzer.commandDetail(input)),
     })
   },
 })

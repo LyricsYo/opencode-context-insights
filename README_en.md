@@ -32,9 +32,9 @@ Or add it to the global `~/.config/opencode/opencode.json(c)`; OpenCode installs
 }
 ```
 
-Pin a version with `opencode-context-insights@0.3.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
+Pin a version with `opencode-context-insights@1.0.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
 
-Requires **OpenCode 2.2.6 or newer**. Desktop reads the global config; an entry in a project config only affects windows for that project. The web build (OpenCode in a browser) never loads the GUI part and only sees the server RPC.
+Requires **OpenCode Desktop 2.6.0 or newer** (native Rune UI panel). Desktop reads the global config; an entry in a project config only affects windows for that project. The web build (OpenCode in a browser) never loads the GUI part and only sees the server RPC.
 
 ### From source
 
@@ -53,7 +53,7 @@ pnpm build
 }
 ```
 
-After changing `src/client/`, rebuild with `pnpm exec vite build --watch` and Desktop hot-reloads the panel. After changing `src/host/`, `src/shared/` or `src/index.ts`, run `pnpm build` and restart OpenCode.
+After changing `src/gui/`, run `pnpm build:gui` to rebuild `gui/init.js` and reload Desktop. After changing `src/host/`, `src/shared/` or `src/index.ts`, run `pnpm build` and restart OpenCode.
 
 [![Context entry in the sidebar + menu](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)
 
@@ -217,13 +217,13 @@ Reads `subagent` / `task` tool calls from the parent session: matches the `sessi
 ```bash
 corepack enable
 pnpm install
-pnpm test       # vitest: node for host / shared, jsdom for client
+pnpm test       # vitest in Node for host / shared / gui models
 pnpm coverage   # writes an HTML report to coverage/
 pnpm typecheck
-pnpm build      # emits dist/gui-experimental.cjs and dist/index.js
+pnpm build      # emits gui/init.js, gui/locales/, dist/index.js and dist/rpc.js
 ```
 
-Tests are organized by layer: `tests/host`, `tests/shared` and `tests/client`; fixtures and mount helpers live beside each layer or in `tests/client/helpers`. Component tests get a host `PluginContext` from `tests/client/helpers/mount.tsx`, so no Desktop instance is needed.
+Tests are organized by layer: `tests/host`, `tests/shared` and `tests/gui`. Host analyzer specs drive RPC through a fake `PluginContext` from `tests/host/helpers.ts`; native GUI model specs cover pure view-model helpers, so no Desktop instance is needed.
 
 ## Like it?
 

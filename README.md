@@ -32,9 +32,9 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.3.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@1.0.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
-要求 **OpenCode 2.2.6 或更新版本**。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效；Web 版（浏览器里的 OpenCode）不会加载 GUI 部分，只看得到服务端 RPC。
+要求 **OpenCode Desktop 2.6.0 或更新版本**（原生 Rune UI 面板）。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效；Web 版（浏览器里的 OpenCode）不会加载 GUI 部分，只看得到服务端 RPC。
 
 ### 从源码安装
 
@@ -53,7 +53,7 @@ pnpm build
 }
 ```
 
-改了 `src/client/` 用 `pnpm exec vite build --watch` 重新构建，Desktop 会热更新面板；改了 `src/host/`、`src/shared/` 或 `src/index.ts` 需要 `pnpm build` 并重启 OpenCode。
+改了 `src/gui/` 运行 `pnpm build:gui` 重新生成 `gui/init.js` 并重新加载 Desktop；改了 `src/host/`、`src/shared/` 或 `src/index.ts` 需要 `pnpm build` 并重启 OpenCode。
 
 [![侧栏 + 菜单里的上下文入口](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)
 
@@ -217,13 +217,13 @@ pnpm build
 ```bash
 corepack enable
 pnpm install
-pnpm test       # vitest：host / shared 用 node 环境，client 用 jsdom
+pnpm test       # vitest：host / shared 用 node 环境
 pnpm coverage   # 生成 coverage/ HTML 报告
 pnpm typecheck
-pnpm build      # 生成 dist/gui-experimental.cjs 和 dist/index.js
+pnpm build      # 生成 gui/init.js、gui/locales/、dist/index.js 和 dist/rpc.js
 ```
 
-测试按层组织：`tests/host`、`tests/shared`、`tests/client`，fixture 与挂载 helper 放在各层目录或 `tests/client/helpers`。组件测试通过 `tests/client/helpers/mount.tsx` 提供 host 的 `PluginContext`，不需要启动 Desktop。
+测试按层组织：`tests/host`、`tests/shared`、`tests/gui`。Host 分析器测试用 `tests/host/helpers.ts` 里的假 `PluginContext` 驱动 RPC，原生 GUI 模型测试覆盖纯视图模型辅助函数，不需要启动 Desktop。
 
 ## 喜欢它？
 

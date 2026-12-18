@@ -1,9 +1,12 @@
 {
-  "extends": "./tsconfig.gui.json",
+  "extends": "./tsconfig.json",
   "compilerOptions": {
     "noUnusedLocals": true,
     "noUnusedParameters": true
   },
-  "include": ["src", "tests"],
+  "include": [
+    "src",
+    "tests"
+  ],
   "exclude": []
 }

@@ -29,8 +29,21 @@ describe("host handshake", () => {
     assert.equal(info.contract, HOST_CONTRACT)
     assert.equal(info.storage, 1)
     assert.equal(info.app, "opencode")
-    assert.equal(info.appVersion, "2.2.6")
-    assert.deepEqual(info.methods, ["hello", "prices", "snapshot", "header", "headers", "headersMany"])
+    assert.equal(info.appVersion, "2.6.3")
+    assert.deepEqual(info.methods, [
+      "hello",
+      "prices",
+      "snapshot",
+      "header",
+      "headers",
+      "headersMany",
+      "report",
+      "browser",
+      "browserRow",
+      "brief",
+      "fleet",
+      "commandDetail",
+    ])
   })
 })
 

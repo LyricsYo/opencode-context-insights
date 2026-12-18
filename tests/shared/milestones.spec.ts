@@ -209,6 +209,45 @@ describe("buildMilestones", () => {
     assert.deepEqual(reversed.flags[0].events, [first])
   })
 
+
+  test("merges flags with and without events or values, and tolerates missing durations", () => {
+    const plainLeft: MilestoneGroup = {
+      rowID: "left",
+      lead: "skill",
+      total: 1,
+      flags: [{ kind: "skill", count: 1 }],
+    }
+    const plainRight: MilestoneGroup = {
+      rowID: "right",
+      lead: "skill",
+      total: 1,
+      flags: [{ kind: "skill", count: 1 }],
+    }
+    const plain = mergeMilestoneGroups(plainLeft, plainRight)
+    assert.deepEqual(plain.flags, [{ kind: "skill", count: 2 }])
+
+    const first = event({ id: "e1", kind: "skill", name: "first" })
+    const second = event({ id: "e2", kind: "skill", name: "second" })
+    const left: MilestoneGroup = {
+      rowID: "left",
+      lead: "skill",
+      total: 1,
+      flags: [{ kind: "skill", count: 1, value: 10, events: [first] }],
+    }
+    const right: MilestoneGroup = {
+      rowID: "right",
+      lead: "skill",
+      total: 1,
+      flags: [{ kind: "skill", count: 1, value: 20, events: [second] }],
+    }
+    const merged = mergeMilestoneGroups(left, right)
+    assert.equal(merged.flags[0].value, 20)
+    assert.deepEqual(merged.flags[0].events?.map((entry) => entry.name), ["first", "second"])
+
+    const groups = buildMilestones([row({ id: "a1", duration: undefined })], [], "step")
+    assert.equal(groups.size, 0)
+  })
+
   test("does not flag a growth that never rises and handles empty rows", () => {
     assert.equal(buildMilestones([], [], "step").size, 0)
     const groups = buildMilestones(

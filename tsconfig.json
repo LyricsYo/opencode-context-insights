@@ -8,8 +8,12 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "skipLibCheck": true,
-    "types": ["node"]
+    "types": [
+      "node"
+    ]
   },
-  "include": ["src", "tests"],
-  "exclude": ["src/client/**/*.tsx"]
+  "include": [
+    "src",
+    "tests"
+  ]
 }

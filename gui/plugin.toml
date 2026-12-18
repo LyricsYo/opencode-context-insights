@@ -1,0 +1,9 @@
+#:schema ../plugin.schema.json
+id = "opencode-context-insights"
+name = "Context Insights"
+version = "1.0.0"
+contract = "1.21"
+description = "Context insights for OpenCode Desktop: composition, window usage, evolution, compaction and the sub-agent fleet"
+entry = "init.js"
+capabilities = ["server-write"]
+

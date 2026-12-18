@@ -195,6 +195,14 @@ describe("fleetSpansOf", () => {
       [at(10), at(11)],
     ])
   })
+  test("extends a finished span to the recorded idle time", () => {
+    const spans = fleetSpansOf(
+      [timedMessage("assistant", 1, 2)],
+      { createdAt: 0, updatedAt: at(2), idle: at(5), running: false },
+      at(20),
+    )
+    assert.deepEqual(spans, [{ start: at(1), end: at(5) }])
+  })
 })
 
 describe("buildFleetTimeline", () => {

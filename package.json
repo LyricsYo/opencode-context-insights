@@ -1,6 +1,6 @@
 {
   "name": "opencode-context-insights",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Context insights for OpenCode Desktop: composition, window usage, evolution, compaction and the sub-agent fleet",
   "repository": {
     "type": "git",
@@ -14,28 +14,32 @@
   "type": "module",
   "packageManager": "pnpm@12.21.0",
   "engines": {
-    "node": ">=22"
+    "node": ">=22",
+    "opencode": ">=2.6.0"
   },
   "license": "MIT",
   "exports": {
     ".": "./dist/index.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./dist/rpc.js",
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "src",
     "dist",
+    "gui",
     "locale/*.json"
   ],
   "scripts": {
-    "build": "vite build && node scripts/build-host.mjs",
-    "prepare": "vite build && node scripts/build-host.mjs",
+    "build": "node scripts/build-gui.mjs && node scripts/build-host.mjs",
+    "prepare": "node scripts/build-gui.mjs && node scripts/build-host.mjs",
     "lint": "tsc -p tsconfig.lint.json --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
     "typecheck": "tsc -p tsconfig.tests.json --noEmit",
-    "check": "tsc -p tsconfig.lint.json --noEmit && tsc -p tsconfig.tests.json --noEmit && vitest run --coverage"
+    "check": "tsc -p tsconfig.lint.json --noEmit && tsc -p tsconfig.tests.json --noEmit && vitest run --coverage",
+    "build:gui": "node scripts/build-gui.mjs",
+    "build:host": "node scripts/build-host.mjs"
   },
   "keywords": [
     "opencode",
@@ -50,14 +54,7 @@
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.1",
     "esbuild": "0.28.2",
-    "jsdom": "^31.0.1",
-    "solid-js": "^1.9.18",
     "typescript": "^7.0.2",
-    "vite": "^7.3.8",
-    "vite-plugin-solid": "^2.11.15",
     "vitest": "^5.1.1"
-  },
-  "peerDependencies": {
-    "solid-js": ">=1.9.0"
   }
 }

@@ -61,5 +61,29 @@ export const ContextRpc = Rpc.define({
       } as const,
       output: { type: "object" } as const,
     },
+    report: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
+    browser: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
+    browserRow: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
+    brief: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
+    fleet: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
+    commandDetail: {
+      input: { type: "object" } as const,
+      output: { type: "object" } as const,
+    },
   },
 })
