@@ -32,7 +32,7 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.2.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@0.3.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
 要求 **OpenCode 2.2.6 或更新版本**。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效；Web 版（浏览器里的 OpenCode）不会加载 GUI 部分，只看得到服务端 RPC。
 
