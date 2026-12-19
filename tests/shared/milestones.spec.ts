@@ -134,6 +134,15 @@ describe("buildMilestones", () => {
     )
   })
 
+  test("treats a row without a duration as zero for the longest flag", () => {
+    const groups = buildMilestones(
+      [row({ id: "a1", duration: undefined })],
+      [event({ id: "s1", kind: "skill", stepID: "a1", name: "OpenCode" })],
+      "step",
+    )
+    assert.deepEqual(groups.get("a1")?.flags.map((flag) => flag.kind), ["skill"])
+  })
+
   test("reports the peak of every compaction segment, not the session peak", () => {
     const rows = [
       row({ id: "b1", at: at(10), total: 100, duration: 1000 }),

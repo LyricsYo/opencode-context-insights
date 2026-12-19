@@ -1,8 +1,8 @@
-{
-  "extends": "./tsconfig.gui.json",
+﻿{
+  "extends": "./tsconfig.json",
   "compilerOptions": {
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "vitest.config.ts"],
-  "exclude": ["dist", "coverage"]
+  "include": ["src", "tests", "vitest.config.ts"],
+  "exclude": ["gui", "dist", "coverage"]
 }

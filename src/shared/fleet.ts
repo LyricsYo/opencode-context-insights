@@ -400,7 +400,7 @@ export interface FleetHead {
   readonly prompt?: FleetText
   readonly steps: number
   readonly composition?: StepComposition
-  /** models.dev estimate when the book is loaded, else the provider total. */
+  /** Reported cost when positive, otherwise a models.dev estimate; undefined without billed steps. */
   readonly cost?: number
 }
 

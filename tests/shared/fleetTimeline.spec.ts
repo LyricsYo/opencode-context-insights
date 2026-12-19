@@ -34,6 +34,14 @@ describe("fleetSpansOf", () => {
     )
   })
 
+  test("extends a finished span to idle and leaves a missing idle at the last step", () => {
+    const messages = [timedMessage("user", 0), timedMessage("assistant", 1, 2)]
+    const extended = fleetSpansOf(messages, { createdAt: 0, updatedAt: at(6), idle: at(6), running: false }, at(20))
+    assert.deepEqual(extended.map((span) => [span.start, span.end]), [[at(1), at(6)]])
+    const plain = fleetSpansOf(messages, { createdAt: 0, updatedAt: at(6), running: false }, at(20))
+    assert.deepEqual(plain.map((span) => [span.start, span.end]), [[at(1), at(2)]])
+  })
+
   test("removes question waits from an agent's active spans", () => {
     const message = {
       id: "a1",

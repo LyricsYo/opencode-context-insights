@@ -38,7 +38,7 @@ export function makePluginContext(storage: StorageLike) {
   let handlers: Handlers = {}
   let hook: ((event: unknown) => Promise<void>) | undefined
   const ctx = {
-    app: { name: "opencode", version: "2.2.6", channel: "stable" },
+    app: { name: "opencode", version: "2.6.3", channel: "stable" },
     storage,
     session: {
       hook: async (_name: string, fn: (event: unknown) => Promise<void>) => {

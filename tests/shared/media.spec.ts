@@ -31,6 +31,9 @@ test("image size is read from PNG and GIF headers", () => {
   assert.deepEqual(imageSizeOf(png(1920, 1080), "image/png"), { width: 1920, height: 1080 })
   assert.deepEqual(imageSizeOf(gif(320, 200), "image/gif"), { width: 320, height: 200 })
   assert.equal(imageSizeOf("not base64 at all", "image/png"), undefined)
+  assert.equal(imageSizeOf("!!!!", "image/png"), undefined)
+  assert.equal(imageSizeOf("QUJ*", "image/png"), undefined)
+  assert.equal(imageSizeOf("QUJ=", "image/png"), undefined)
 })
 
 test("image tokens follow the pixel grid and stay capped", () => {

@@ -4,8 +4,12 @@ import {
   buildCost,
   buildPriceBook,
   buildPriceBookFromEntries,
+  costChildren,
+  costChildrenKey,
   estimateCost,
   priceOf,
+  reportedCostOf,
+  sessionCostOf,
 } from "../../src/shared/cost.ts"
 
 const raw = {
@@ -186,6 +190,76 @@ describe("buildCost details", () => {
     assert.equal(stats.estimated, 0)
     assert.equal(stats.average, 1)
   })
+
+  test("treats missing, zero, negative and non-finite reported costs as not reported", () => {
+    const tokens = { input: 1, output: 1, cache: { read: 0, write: 0 } }
+    const stats = buildCost([
+      { type: "assistant", model: { providerID: "x", id: "y" }, tokens, cost: -1 },
+      { type: "assistant", model: { providerID: "x", id: "y" }, tokens, cost: Number.NaN },
+      { type: "assistant", model: { providerID: "x", id: "y" }, tokens, cost: null },
+    ])
+    assert.deepEqual(stats, { total: 0, average: 0, steps: 3, estimated: 0, fallback: 3 })
+    assert.equal(reportedCostOf(1), 1)
+    assert.equal(reportedCostOf(0), undefined)
+    assert.equal(reportedCostOf(-1), undefined)
+    assert.equal(reportedCostOf(Number.NaN), undefined)
+    assert.equal(reportedCostOf("1"), undefined)
+  })
+})
+
+describe("session cost helpers", () => {
+  test("sessionCostOf prefers positive reported cost and estimates zero or missing values", () => {
+    const book = buildPriceBook(raw)
+    assert.ok(book)
+    const tokens = { input: 1_000_000, output: 0, cache: { read: 0, write: 0 } }
+    const model = { providerID: "openai", id: "gpt-4o" }
+    assert.deepEqual(sessionCostOf({ id: "a", cost: 2, tokens, model }, book), { cost: 2, estimated: false })
+    assert.deepEqual(sessionCostOf({ id: "b", cost: 0, tokens, model }, book), { cost: 2.5, estimated: true })
+    assert.deepEqual(sessionCostOf({ id: "c", tokens, model }, book), { cost: 2.5, estimated: true })
+    assert.deepEqual(sessionCostOf({ id: "d", cost: 0, tokens: null, model }, book), { cost: 0, estimated: false })
+    assert.deepEqual(sessionCostOf({ id: "e", cost: 0, tokens, model: null }, book), { cost: 0, estimated: false })
+    assert.deepEqual(sessionCostOf({ id: "f", cost: 0, tokens, model: { providerID: "openai", id: "missing" } }, book), {
+      cost: 0,
+      estimated: false,
+    })
+    assert.deepEqual(sessionCostOf({ id: "g", cost: 0, tokens, model }), { cost: 0, estimated: false })
+  })
+
+  test("costChildren sanitises, dedupes and keys compact descendant summaries", () => {
+    const parsed = costChildren([
+      null,
+      "nope",
+      { id: "" },
+      {
+        id: "a",
+        cost: 0.5,
+        tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
+        model: { providerID: "p", id: "m" },
+      },
+      { id: "a", cost: 9 },
+      { id: "b", cost: -1, tokens: { input: "x", output: 2, cache: { read: 0, write: 0 } }, model: { providerID: "p" } },
+      { id: "c", tokens: null, model: null },
+      { id: "d", tokens: { input: 1, output: 2, cache: { read: 0, write: 0 } }, model: { providerID: "p", id: "m" } },
+      { id: "e", tokens: { input: 1, output: 2, cache: { read: 0 } } },
+      { id: "f", tokens: { input: 1, output: 2 } },
+    ])
+    assert.deepEqual(parsed, [
+      {
+        id: "a",
+        cost: 0.5,
+        tokens: { input: 1, output: 2, reasoning: 3, cache: { read: 4, write: 5 } },
+        model: { providerID: "p", id: "m" },
+      },
+      { id: "b" },
+      { id: "c" },
+      { id: "d", tokens: { input: 1, output: 2, cache: { read: 0, write: 0 } }, model: { providerID: "p", id: "m" } },
+      { id: "e" },
+      { id: "f" },
+    ])
+    assert.deepEqual(costChildren(null), [])
+    assert.deepEqual(costChildren("nope"), [])
+    assert.equal(costChildrenKey(parsed), JSON.stringify(parsed))
+  })
 })
 
 describe("loadPriceBook", () => {
@@ -201,7 +275,7 @@ describe("loadPriceBook", () => {
       return { ok: true, json: async () => ({ p: { models: { m: { cost: { input: 1, output: 2 } } } } }) }
     })
     vi.resetModules()
-    const cost = await import("../../src/shared/cost.ts")
+    const cost = await import("../../src/host/prices.ts")
     const first = await cost.loadPriceBook()
     assert.ok(first)
     assert.equal(await cost.loadPriceBook(), first)
@@ -216,7 +290,7 @@ describe("loadPriceBook", () => {
       return { ok: true, json: async () => ({ p: { models: { m: { cost: { input: 1, output: 2 } } } } }) }
     })
     vi.resetModules()
-    const cost = await import("../../src/shared/cost.ts")
+    const cost = await import("../../src/host/prices.ts")
     const [left, right] = await Promise.all([cost.loadPriceBook(), cost.loadPriceBook()])
     assert.equal(left, right)
     assert.equal(calls, 1)
@@ -225,14 +299,14 @@ describe("loadPriceBook", () => {
   test("rejects a non-ok response and backs off", async () => {
     vi.stubGlobal("fetch", async () => ({ ok: false, status: 503 }))
     vi.resetModules()
-    const cost = await import("../../src/shared/cost.ts")
+    const cost = await import("../../src/host/prices.ts")
     assert.equal(await cost.loadPriceBook(), undefined)
   })
 
   test("rejects a non-object catalogue", async () => {
     vi.stubGlobal("fetch", async () => ({ ok: true, json: async () => null }))
     vi.resetModules()
-    const cost = await import("../../src/shared/cost.ts")
+    const cost = await import("../../src/host/prices.ts")
     assert.equal(await cost.loadPriceBook(), undefined)
   })
 
@@ -247,7 +321,7 @@ describe("loadPriceBook", () => {
     Date.now = () => now
     try {
       vi.resetModules()
-      const cost = await import("../../src/shared/cost.ts")
+      const cost = await import("../../src/host/prices.ts")
       const book = await cost.loadPriceBook()
       assert.ok(book)
       fail = true
@@ -268,7 +342,7 @@ describe("loadPriceBook", () => {
     Object.defineProperty(AbortSignal, "timeout", { value: undefined, configurable: true })
     try {
       vi.resetModules()
-      const cost = await import("../../src/shared/cost.ts")
+      const cost = await import("../../src/host/prices.ts")
       assert.ok(await cost.loadPriceBook())
       assert.equal(received, undefined)
     } finally {

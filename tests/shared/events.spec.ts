@@ -205,6 +205,7 @@ describe("buildEvents", () => {
     const skills = groups.find((group) => group.key === "skills")!
     assert.equal(skills.rows.length, 1)
     assert.equal(skills.rows[0].name, "OpenCode")
+    assert.equal(skill.id, skills.rows[0].id, "skill events share the browser row id so locate can focus them")
     assert.ok((buildTokenSteps(messages, [])[1].byCategory.skills ?? 0) > 0)
   })
 })

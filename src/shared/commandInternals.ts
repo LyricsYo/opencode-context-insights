@@ -131,7 +131,9 @@ function commandPrograms(command: string): string[] {
     if (!names.includes(name)) names.push(name)
   }
   add(commandHead(command))
-  for (const segment of commandSegments(command)) add(commandHead(segment))
+  // A command without separators is one segment; skip the quote-aware scanner for it.
+  const segments = SHELL_BREAK_RE.test(command) ? commandSegments(command) : [command]
+  for (const segment of segments) add(commandHead(segment))
   return names.length > 0 ? names : [commandHead(command) || "shell"]
 }
 
@@ -146,11 +148,13 @@ function commandPreview(command: string, workspace: string | undefined): string 
   return firstLineOf(text)
 }
 
+const NEWLINE_RE = /\n/g
+const SHELL_BREAK_RE = /[\n;|&]/
+
 function commandShape(command: string): { lines: number; heredoc: boolean; inline: boolean } {
-  let lines = 1
-  for (const char of command) if (char === "\n") lines++
+  const newlines = command.match(NEWLINE_RE)
   return {
-    lines,
+    lines: 1 + (newlines === null ? 0 : newlines.length),
     heredoc: /<<-?\s*['"]?\w/.test(command),
     inline: /(?:^|[|;&]\s*)(?:node|deno|bun|python3?|ruby|perl|php)\s+(?:[^\n|;&]*\s)?-[ec]\s/.test(command),
   }

@@ -1,9 +1,20 @@
 import { Plugin } from "@opencode/plugin"
-import { loadPriceBook, priceBookVersion } from "../shared/cost.ts"
+import { cachedPriceBook, loadPriceBook, priceBookVersion } from "./prices.ts"
+import { createAnalysisStore } from "./analysis.ts"
 import { compose } from "../shared/estimate.ts"
 import type { HeaderSummary } from "../shared/header.ts"
 import { HOST_CONTRACT } from "../shared/host.ts"
 import { ContextRpc, HEADERS_MANY_MAX } from "../shared/rpc.ts"
+import type {
+  AnalysisRequest,
+  BrowserDetailRequest,
+  BrowserRequest,
+  CommandOutputRequest,
+  FleetDetailRequest,
+  FleetRequest,
+  IngestRequest,
+  StepBriefRequest,
+} from "../shared/analysis.ts"
 import { HEADER_STORAGE_VERSION } from "./headers/schema.ts"
 import { createHeaderStore } from "./headers/store.ts"
 import { createSnapshotStore } from "./snapshots.ts"
@@ -23,11 +34,21 @@ function wantedIDs(ids: readonly string[]): string[] {
   return wanted
 }
 
+/** RPC outputs are JSON values; optional undefined properties would fail schema encoding. */
+function safeJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
 export default Plugin.define({
   id: "opencode-context-insights",
   async setup(ctx) {
     const snapshots = createSnapshotStore()
     const headers = createHeaderStore(ctx.storage)
+    const analysis = createAnalysisStore({
+      headers,
+      priceBook: cachedPriceBook,
+      priceVersion: priceBookVersion,
+    })
 
     await ctx.session.hook("context", async (event) => {
       snapshots.set(event.sessionID, {
@@ -57,20 +78,19 @@ export default Plugin.define({
       }),
       prices: async () => {
         const book = await loadPriceBook()
-        return {
-          entries: book?.entries ?? [],
+        return safeJson({
           ready: book !== undefined,
           version: priceBookVersion(),
-        }
+        })
       },
-      snapshot: async (input) => ({
+      snapshot: async (input) => safeJson({
         snapshot: snapshots.get((input as { sessionID: string }).sessionID) ?? null,
       }),
       header: async (input) => {
         const { sessionID, at } = input as { sessionID: string; at: number }
-        return { header: await headers.headerOf(sessionID, at) }
+        return safeJson({ header: await headers.headerOf(sessionID, at) })
       },
-      headers: async (input) => ({
+      headers: async (input) => safeJson({
         headers: await headers.versionsOf((input as { sessionID: string }).sessionID),
       }),
       headersMany: async (input) => {
@@ -89,8 +109,17 @@ export default Plugin.define({
           )
           entries.push(...results)
         }
-        return { headers: Object.fromEntries(entries) }
+        return safeJson({ headers: Object.fromEntries(entries) })
       },
+      ingest: async (input) => analysis.ingest(input as IngestRequest),
+      analyze: async (input) => analysis.analyze(input as AnalysisRequest),
+      toolScan: async (input) => analysis.toolScan(input as { sessionID: string; workspace?: string }),
+      browser: async (input) => analysis.browser(input as BrowserRequest),
+      browserDetail: async (input) => analysis.browserDetail(input as BrowserDetailRequest),
+      brief: async (input) => analysis.brief(input as StepBriefRequest),
+      commandOutput: async (input) => analysis.commandOutput(input as CommandOutputRequest),
+      fleet: async (input) => analysis.fleet(input as FleetRequest),
+      fleetDetail: async (input) => analysis.fleetDetail(input as FleetDetailRequest),
     })
   },
 })

@@ -24,7 +24,8 @@ export function contentText(value: unknown): string {
     if (part.type === "text" && typeof part.text === "string") parts.push(part.text)
     else if (part.type === "file") parts.push(`[file] ${stringOf(part.name) ?? stringOf(part.uri) ?? ""}`)
   }
-  return parts.join("\n")
+  // A single piece is by far the common case; joining it would allocate a copy in the VM.
+  return parts.length === 0 ? "" : parts.length === 1 ? parts[0] : parts.join("\n")
 }
 
 export function lineCount(value: string): number {

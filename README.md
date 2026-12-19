@@ -32,9 +32,9 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.3.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@0.4.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
-要求 **OpenCode 2.2.6 或更新版本**。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效；Web 版（浏览器里的 OpenCode）不会加载 GUI 部分，只看得到服务端 RPC。
+要求 **OpenCode Desktop 2.6.4 或更新版本**（Rune + Psychoscript GUI 插件体系）。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效。包内 GUI 声明了 `server-write`（调用本插件的服务端 RPC）和 `embeds`（HTML 预览兜底、调用浏览器隔离预览）能力，首次加载或文件更新后 Desktop 会请求一次信任授权。Web 版（浏览器里的 OpenCode）和远程服务器窗口不会加载 GUI 部分，只看得到服务端 RPC。
 
 ### 从源码安装
 
@@ -44,7 +44,7 @@ pnpm install
 pnpm build
 ```
 
-`dist/` 是构建产物，不随仓库提交，克隆后必须构建。然后把本目录加进 `opencode.json(c)` 的 `plugins`（路径改成你的实际位置）：
+`dist/`（服务端半部分）和 `gui/init.js`、`gui/locales/`（Psychoscript GUI 插件目录）都是构建产物，不随仓库提交，克隆后必须构建。然后把本目录加进 `opencode.json(c)` 的 `plugins`（路径改成你的实际位置）：
 
 ```jsonc
 {
@@ -53,7 +53,7 @@ pnpm build
 }
 ```
 
-改了 `src/client/` 用 `pnpm exec vite build --watch` 重新构建，Desktop 会热更新面板；改了 `src/host/`、`src/shared/` 或 `src/index.ts` 需要 `pnpm build` 并重启 OpenCode。
+开发 GUI 时可以用 `opencode-desktop --plugin-dir <repo>/gui`（或 `--plugin-hot`）加载未打包的插件目录，免去信任提示；改了 `src/gui/` 运行 `node scripts/build-gui.mjs`（或 `pnpm build`）重新生成 `gui/init.js`。改了 `src/host/`、`src/shared/` 或 `src/index.ts` 需要 `pnpm build` 并重启 OpenCode。
 
 [![侧栏 + 菜单里的上下文入口](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)
 
@@ -67,7 +67,7 @@ pnpm build
 | **详情** 页签 | 上下文浏览器绘制任意请求的组成，加上趋势、事件、文件活动和命令面板。 |
 | **编队** 页签 | 整个 Agent 家族：树、时间轴、检查器、派发链路。 |
 | **`/context` 命令** | 在会话里开关面板；也出现在命令面板的 **打开上下文洞察**。 |
-| **侧栏 + 菜单** | 选 **上下文**，面板作为可拖宽的侧栏页打开。 |
+| **侧栏 + 菜单** | 选 **上下文洞察**，面板作为可拖宽的侧栏页打开。 |
 
 [![总览页签上半部分](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/stats.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/stats.png)
 
@@ -75,7 +75,7 @@ pnpm build
 
 ### Context Stats
 
-顶部三块摘要：**输入 / 输出**、**缓存命中**（读 / 写）、**成本**（按 models.dev 单价估算，模型不在价目表时回退到 provider 上报）。下面是统计网格：轮数、步数、模型回复（带可见文字的模型响应，工具调用步骤不计）、技能加载、工具调用、命令执行、文件读 / 写 / 搜索、事件数，再往下是工具调用和事件分类 chips。
+顶部三块摘要：**输入 / 输出**、**缓存命中**（读 / 写）、**成本**（优先取 provider 上报；上报为 0 或缺失时按 models.dev 单价估算；存在子会话时显示「本会话 + 子会话汇总」并给出拆分）。下面是统计网格：轮数、步数、模型回复（带可见文字的模型响应，工具调用步骤不计）、技能加载、工具调用、命令执行、文件读 / 写 / 搜索、事件数，再往下是工具调用和事件分类 chips。
 
 [![Context Stats 卡](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/context-stats.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/context-stats.png)
 
@@ -106,7 +106,7 @@ pnpm build
 
 ### Subagents
 
-当前会话派生的子会话，按创建时间升序，显示状态、成本与输入 / 输出 Token。列表最高 420px，超出时滚动，每次渲染 50 行；点击一行会切到 **编队** 页并定位该 Agent，也可在检查器里点 **打开** 在当前窗口打开子会话。
+当前会话派生的子会话，按创建时间升序，显示状态、成本（上报优先，0 时按 models.dev 单价估算）与输入 / 输出 Token。列表最高 420px，超出时滚动，每次渲染 50 行；点击一行会切到 **编队** 页并定位该 Agent，也可在检查器里点 **打开** 在当前窗口打开子会话。
 
 [![Subagents 列表](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)
 
@@ -133,9 +133,9 @@ pnpm build
 
 - 在浏览器展开某个分类时只保留该分类并重算刻度，收起恢复全部。
 - 切换 **按步 / 按轮**、**总量 / 变化**；**耗时曲线**用高对比粉色线标在柱上，右侧刻度对应峰值（只算活跃耗时，不含等待回答）。
-- **自适应**按当前可见范围缩放柱子和坐标轴，滚动时跟随；**全览**把整个会话压成一条堆叠带，支持滚轮以光标为中心缩放、Shift+滚轮或横向手势平移、`×N` 恢复适应宽度；顶部每 5 步标出步数，全览顶部与底部显示步数 / 轮次刻度，轮次编号只在刻度块放得下时显示并以深浅交替背景区分相邻轮次。
+- **自适应**按当前可见范围缩放柱子和坐标轴，滚动时跟随；**全览**把整个会话压成一条堆叠带，支持滚轮以光标为中心缩放、Shift+滚轮或横向手势平移、`×N` 恢复适应宽度（滚轮只在图表区域生效，`Ctrl/Meta` 不触发；横向溢出时可拖底部滚动条；普通柱图不接横向滚轮，只能拖滚动条）；顶部每 5 步标出步数，全览顶部与底部显示步数 / 轮次刻度，轮次编号只在刻度块放得下时显示并以深浅交替背景区分相邻轮次。
 - 悬停突出输入 / 输出 / 缓存率并列出分类拆解；点击柱子固定到浏览器；悬停柱子或轮标签时下方浏览器实时预览该 step，并同步滚动耗时趋势。
-- **事件旗标**：压缩、技能、模型 / Agent 切换、提问、子 Agent、异常，以及每次压缩区间内最慢的一步和最大增长，落在对应 step 的柱顶；单根柱只画优先级最高的一个，同一步还有其他类型时角标显示 +N，悬停看全部。普通视图和全览都用虚线把旗标连到对应的柱子 / ribbon。**全览**模式按面板宽度把相邻或过密的旗标折叠成一排可点的旗标带，空间够时一个标记并列最多 3 个旗标，超出上限的类型用 +N 角标提示；图标始终对准它定位的 step。悬停 ribbon 会预览所属桶的范围；悬停或选中一个桶会高亮它在 ribbon 上的范围，详情显示代表 step 与桶级汇总，旗标的 tooltip 是结构化浮层：合并桶只列类型、数量和指标，单步还会给出前几条事件名，并附定位提示。note 行的 ‹ › 按钮逐个旗标 step 跳转，不受全览合并影响；点击里程碑图例的类型可以只看该类型，再点一次恢复，过滤同时作用于柱顶、全览、tooltip 和详情，note 行会显示当前过滤并可一键清除；全览旗标带只保留一个 Tab 停靠点，用 ← / → 和 Home / End 移动。普通柱图同样只有一个 Tab 停靠点，方向键在柱子间移动并自动横向滚动，Enter / Space 选中。悬停 tooltip 立即出现，滚动或窗口变化时自动收起；合并桶最多列 5 种类型，其余显示 +N。选中 step 后，详情里逐条说明每个旗标对应的具体事件。
+- **事件旗标**：压缩、技能、模型 / Agent 切换、提问、子 Agent、异常，以及每次压缩区间内最慢的一步和最大增长，落在对应 step 的柱顶；单根柱只画优先级最高的一个，同一步还有其他类型时角标显示 +N，悬停看全部。普通视图和全览都用虚线把旗标连到对应的柱子 / ribbon。**全览**模式按面板宽度把相邻或过密的旗标折叠成一排可点的旗标带，空间够时一个标记并列最多 3 个旗标，超出上限的类型用 +N 角标提示；图标始终对准它定位的 step。悬停 ribbon 会预览所属桶的范围；悬停或选中一个桶会高亮它在 ribbon 上的范围，详情显示代表 step 与桶级汇总，旗标的 tooltip 是结构化浮层：合并桶只列类型、数量和指标，单步还会给出前几条事件名，并附定位提示。note 行的 ‹ › 按钮逐个旗标 step 跳转，不受全览合并影响；点击里程碑图例的类型可以只看该类型，再点一次恢复，过滤同时作用于柱顶、全览、tooltip 和详情，note 行会显示当前过滤并可一键清除，过滤选择会被记住；旗标触发器、图例、筛选与前后跳转按钮都可用 Tab 聚焦并用 Enter / Space 选中。普通柱图、全览图与耗时趋势图的图表区域支持方向键 / Home / End / Enter / Space（旗标带方向键 / Home / End 在标记间移动与键盘打开富 tooltip 尚未支持）。悬停 tooltip 立即出现，滚动或窗口变化时自动收起；合并桶最多列 5 种类型，其余显示 +N。选中 step 后，详情里逐条说明每个旗标对应的具体事件。
 - 图下三行 Step brief：**用户 / 新增 / 回复**，固定行高、超出裁剪，点任一行跳到对应上下文。
 
 [![上下文趋势](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)
@@ -163,8 +163,9 @@ pnpm build
 按文件汇总读 / 写 / 搜索次数和 `+新增 / −删除` 行数，相对路径与绝对路径自动合并。
 
 - 筛选 **全部 / 读取 / 写入 / 搜索 / 图片**，按路径搜索；排序可按次数 / 行数 / 最近 / 路径 / 名称。
-- 可预览的文件类型点击文件名即可在 Desktop 预览（悬停出现下划线），目录或行内空白处仍是展开 / 收起；已不存在的文件打删除线并禁用预览。
-- 预览打开单独的侧栏页签，返回 Context 时页签、滚动位置、选中步骤和筛选条件都会保留。
+- 可预览的文件类型点击文件名即可在 Desktop 预览（手型光标与悬停高亮），目录或行内空白处仍是展开 / 收起；已不存在的文件打删除线并禁用预览。
+- 本地工作区的 HTML 用 Desktop 隔离浏览器预览打开（相对样式、脚本和图片正常加载）；Markdown、图片 / SVG 以及其他可预览文本 / 代码在 Context 面板的预览层中渲染（原生 Markdown、点击进入应用图片查看器缩放、用 `codeView` 复用 Desktop Files 源码查看器）。工作区外（非当前项目目录）的文件也通过原生 Files 查看器在预览层打开。
+- 桌面端预览以覆盖层盖在 Context 上并保持 Context 面板挂载，用返回按钮或 Esc 关闭预览后，页签、滚动位置、选中步骤和筛选条件都会原样保留；总览 / 详情 / 编队页签切换时也会保留各页签上次的滚动位置（包括内部滚动列表）。窄窗口预览作为侧栏视图打开，缓存的 Context 视图保持挂载。浏览器预览不可用或远程工作区时，预览提供重试及「打开源码 / 用默认应用打开」兜底；HTML 内联兜底不会加载相对资源。已知限制：Markdown 原生渲染不显示工作区内的内联图片，但相对链接仍按当前文档所在目录解析。
 - 展开文件可看每次操作的工具、匹配数 / 行数 / 增删、时间与 `T轮 S步`；Code Mode 里嵌套的 shell / read / write / edit / grep 也会计入。
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -185,7 +186,7 @@ pnpm build
 
 ### 编队树
 
-每个 Agent 一张卡片：状态点、标题、Agent / 模型、输入↑ / 输出↓ Token、models.dev 估算成本（缺失时回退 provider 上报）、上下文构成条、耗时、步数和占模型窗口的比例。父节点居中于子节点上方，叶子共享宽度；宽于侧栏时自动折成多行并保持连线。同级 Agent 按创建时间升序，子级紧跟父级。
+每个 Agent 一张卡片：状态点、标题、Agent / 模型、输入↑ / 输出↓ Token、成本（上报优先，0 或缺失时按 models.dev 单价估算）、上下文构成条、耗时、步数和占模型窗口的比例。父节点居中于子节点上方，叶子共享宽度；宽于侧栏时自动折成多行并保持连线。同级 Agent 按创建时间升序，子级紧跟父级。
 
 [![编队树](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-tree.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-tree.png)
 
@@ -217,13 +218,11 @@ pnpm build
 ```bash
 corepack enable
 pnpm install
-pnpm test       # vitest：host / shared 用 node 环境，client 用 jsdom
-pnpm coverage   # 生成 coverage/ HTML 报告
-pnpm typecheck
-pnpm build      # 生成 dist/gui-experimental.cjs 和 dist/index.js
+pnpm check      # 类型检查 + 单测 + 覆盖率（42 个受控文件 100%）
+pnpm build      # 生成 dist/index.js、dist/rpc.js、gui/init.js 和 gui/locales/
 ```
 
-测试按层组织：`tests/host`、`tests/shared`、`tests/client`，fixture 与挂载 helper 放在各层目录或 `tests/client/helpers`。组件测试通过 `tests/client/helpers/mount.tsx` 提供 host 的 `PluginContext`，不需要启动 Desktop。
+测试按层组织：`tests/host`、`tests/shared`、`tests/gui`。GUI 测试用纯逻辑/fake 节点与渲染 harness，不需要启动 Desktop；改了 `src/gui` 后运行 `node scripts/build-gui.mjs` 或 `pnpm build` 更新 `gui/init.js`。
 
 ## 喜欢它？
 

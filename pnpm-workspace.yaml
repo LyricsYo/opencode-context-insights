@@ -6,3 +6,11 @@ packages:
 # esbuild ships its platform binary through a postinstall script.
 allowBuilds:
   esbuild: true
+
+minimumReleaseAgeExclude:
+  - '@opencode/ai@2.6.3 || 2.6.4'
+  - '@opencode/client@2.6.3 || 2.6.4'
+  - '@opencode/plugin@2.6.3 || 2.6.4'
+  - '@opencode/protocol@2.6.3 || 2.6.4'
+  - '@opencode/schema@2.6.3 || 2.6.4'
+  - '@opencode/util@2.6.3 || 2.6.4'

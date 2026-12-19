@@ -13,6 +13,9 @@ export interface SurfaceFile {
   readonly uri?: string
   readonly source?: string
   readonly description?: string
+  readonly width?: number
+  readonly height?: number
+  readonly bytes?: number
 }
 
 export interface SurfaceEntry {
@@ -78,6 +81,9 @@ function surfaceFiles(value: unknown): SurfaceFile[] | undefined {
       uri,
       source: stringOf(file.source),
       description: stringOf(file.description),
+      ...(typeof file.width === "number" ? { width: file.width } : {}),
+      ...(typeof file.height === "number" ? { height: file.height } : {}),
+      ...(typeof file.bytes === "number" ? { bytes: file.bytes } : {}),
     })
   }
   return files.length > 0 ? files : undefined
