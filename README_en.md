@@ -32,9 +32,9 @@ Or add it to the global `~/.config/opencode/opencode.json(c)`; OpenCode installs
 }
 ```
 
-Pin a version with `opencode-context-insights@0.3.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
+Pin a version with `opencode-context-insights@0.4.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
 
-Requires **OpenCode 2.2.6 or newer**. Desktop reads the global config; an entry in a project config only affects windows for that project. The web build (OpenCode in a browser) never loads the GUI part and only sees the server RPC.
+Requires **OpenCode Desktop 2.6.4 or newer** (the Rune + Psychoscript GUI plugin stack). Desktop reads the global config; an entry in a project config only affects windows for that project. The bundled GUI asks for the `server-write` (call this plugin's server RPC) and `embeds` (HTML preview fallback and isolated browser previews) capabilities; Desktop asks for trust once on first load and again after a file update. The web build (OpenCode in a browser) and remote-server windows never load the GUI part and only see the server RPC.
 
 ### From source
 
@@ -44,7 +44,7 @@ pnpm install
 pnpm build
 ```
 
-`dist/` is a build artifact and is not committed, so build after cloning. Then add this directory to `plugins` in `opencode.json(c)` (use your actual path):
+`dist/` (server half) plus `gui/init.js` and `gui/locales/` (the Psychoscript GUI plugin folder) are build artifacts and are not committed, so build after cloning. Then add this directory to `plugins` in `opencode.json(c)` (use your actual path):
 
 ```jsonc
 {
@@ -53,7 +53,7 @@ pnpm build
 }
 ```
 
-After changing `src/client/`, rebuild with `pnpm exec vite build --watch` and Desktop hot-reloads the panel. After changing `src/host/`, `src/shared/` or `src/index.ts`, run `pnpm build` and restart OpenCode.
+While developing the GUI, load the folder directly with `opencode-desktop --plugin-dir <repo>/gui` (or `--plugin-hot`) to skip the trust prompt; after changing `src/gui/` run `node scripts/build-gui.mjs` (or `pnpm build`) to regenerate `gui/init.js`. After changing `src/host/`, `src/shared/` or `src/index.ts`, run `pnpm build` and restart OpenCode.
 
 [![Context entry in the sidebar + menu](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/entry.png)
 
@@ -67,7 +67,7 @@ Five entry points, one story:
 | **Details** tab | The context browser draws any request's composition, plus trends, events, file activity and commands. |
 | **Fleet** tab | The whole agent family: tree, timeline, inspector and delegation links. |
 | **`/context` command** | Toggles the panel from the chat; also listed as **Open context insights** in the command palette. |
-| **Sidebar + menu** | Pick **Context** to open the panel as a resizable sidebar page. |
+| **Sidebar + menu** | Pick **Context Insights** to open the panel as a resizable sidebar page. |
 
 [![Overview tab upper half](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/stats.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/stats.png)
 
@@ -75,7 +75,7 @@ Five entry points, one story:
 
 ### Context Stats
 
-Three summary blocks at the top: **input / output**, **cache hit** (read / write) and **cost** (estimated from models.dev list prices, falling back to provider-reported cost when the model is not listed). Below them is the stat grid: turns, steps, model replies (model responses with visible text; tool-call-only steps don't count), skill loads, tool calls, command executions, file reads / writes / searches and events, followed by tool-call and event chips.
+Three summary blocks at the top: **input / output**, **cache hit** (read / write) and **cost** (provider-reported cost first; when a call reports zero or no cost, estimated from models.dev list prices; with subagent sessions, the total is the current session plus the subagent sum with a breakdown). Below them is the stat grid: turns, steps, model replies (model responses with visible text; tool-call-only steps don't count), skill loads, tool calls, command executions, file reads / writes / searches and events, followed by tool-call and event chips.
 
 [![Context Stats card](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/context-stats.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/context-stats.png)
 
@@ -106,7 +106,7 @@ Current request context overview: provider-reported prompt as a share of the mod
 
 ### Subagents
 
-Child sessions spawned by the current session, oldest first, showing status, cost and input / output tokens. The list caps at 420px and scrolls, rendering 50 rows at a time. Clicking a row switches to the **Fleet** tab and focuses that agent; you can also press **Open** in the inspector to open the child session in the current window.
+Child sessions spawned by the current session, oldest first, showing status, cost (provider-reported, estimated from models.dev when zero or missing) and input / output tokens. The list caps at 420px and scrolls, rendering 50 rows at a time. Clicking a row switches to the **Fleet** tab and focuses that agent; you can also press **Open** in the inspector to open the child session in the current window.
 
 [![Subagents list](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)
 
@@ -133,9 +133,9 @@ One horizontal stacked bar per step or turn, split into the nine categories.
 
 - Expanding a category in the browser keeps only that category and rescales the axis; collapsing restores all.
 - Switch **by step / by turn** and **total / delta**; the **duration curve** overlays a high-contrast pink line whose right-hand scale matches the peak (active time only, excluding answer waits).
-- **Adaptive** scales bars and axis to the visible range and follows scrolling; **Overview** squeezes the whole session into one stacked ribbon with wheel zoom around the pointer, Shift+wheel or horizontal-gesture pan and `×N` fit reset; top step ticks appear every five steps, overview top and bottom carry step / turn ticks, and turn labels only render when their block fits, with alternating light and dark backgrounds between turns.
+- **Adaptive** scales bars and axis to the visible range and follows scrolling; **Overview** squeezes the whole session into one stacked ribbon with wheel zoom around the pointer, Shift+wheel or horizontal-gesture pan and `×N` fit reset (wheel only works over the chart surface; `Ctrl/Meta` is ignored; a draggable scrollbar appears when zoomed past the pane; the normal chart does not take horizontal wheel input and relies on its scrollbar); top step ticks appear every five steps, overview top and bottom carry step / turn ticks, and turn labels only render when their block fits, with alternating light and dark backgrounds between turns.
 - Hover highlights input / output / cache rate and lists the category split; clicking a bar pins it to the browser; hovering a bar or turn label previews that step in the browser below and scrolls the timing trend to match.
-- **Timeline flags** mark compaction, skill, model/agent switch, question, subagent and failure events, plus the longest step and biggest jump within each compaction interval, on the request that first carries them. One glyph per bar shows the highest-priority kind; a +N badge marks additional kinds, and hover lists them all. Both the normal chart and overview connect each flag to its bar or ribbon with a dashed pole. **Overview** folds neighbouring or dense flags into a single-row clickable band sized to the panel; when space allows a marker shows up to three flags with a +N badge for kinds beyond the cap, each icon sitting exactly over the step it selects. Hovering the ribbon previews the containing bucket's range; hovering or pinning a bucket highlights its ribbon range and shows the representative step plus the bucket-wide summary, and a flag opens a structured tooltip: a merged bucket lists each kind with its count and peak values, a single step also names its first events, and both add a locate hint. The ‹ › buttons in the note line jump step by step through every flagged step, independent of overview packing; clicking a kind in the milestone legend shows only that kind, clicking it again restores all, and the filter applies to bar flags, overview markers, tooltips and the detail list, with the active filter and a clear button shown in the note line. The overview band keeps a single tab stop and moves it with ← / → and Home / End. The normal chart also keeps one tab stop, moves between bars with the arrow keys and scrolls them into view, and selects with Enter / Space. Hover tooltips appear immediately, dismiss on scroll or resize, and a merged bucket lists at most five kinds before the +N line. The selected step describes each flag's concrete event.
+- **Timeline flags** mark compaction, skill, model/agent switch, question, subagent and failure events, plus the longest step and biggest jump within each compaction interval, on the request that first carries them. One glyph per bar shows the highest-priority kind; a +N badge marks additional kinds, and hover lists them all. Both the normal chart and overview connect each flag to its bar or ribbon with a dashed pole. **Overview** folds neighbouring or dense flags into a single-row clickable band sized to the panel; when space allows a marker shows up to three flags with a +N badge for kinds beyond the cap, each icon sitting exactly over the step it selects. Hovering the ribbon previews the containing bucket's range; hovering or pinning a bucket highlights its ribbon range and shows the representative step plus the bucket-wide summary, and a flag opens a structured tooltip: a merged bucket lists each kind with its count and peak values, a single step also names its first events, and both add a locate hint. The ‹ › buttons in the note line jump step by step through every flagged step, independent of overview packing; clicking a kind in the milestone legend shows only that kind, clicking it again restores all, and the filter applies to bar flags, overview markers, tooltips and the detail list, with the active filter and a clear button shown in the note line. Flag triggers, legend items, filters and previous/next buttons are focusable and activate with Enter / Space. The normal chart, overview and timing chart surfaces support arrow keys / Home / End / Enter / Space (moving between flags in the overview band with arrow keys / Home / End and opening rich tooltips from the keyboard are not implemented). Hover tooltips appear immediately, dismiss on scroll or resize, and a merged bucket lists at most five kinds before the +N line. The selected step describes each flag's concrete event.
 - Three Step brief rows sit under the chart: **User / In / Response**, fixed-height with clipping, each jumping to the matching context.
 
 [![Context trend](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/trend.png)
@@ -163,8 +163,9 @@ Full timestamps, reason, prompt size before and after, and tokens reclaimed. Cli
 Read / write / search counts and `+added / −removed` lines per file, merging relative and absolute paths automatically.
 
 - Filter **All / Read / Written / Searched / Images**, search by path, and sort by count / lines / latest / path / name.
-- Clicking the file name previews previewable types in Desktop (underline on hover); clicking a directory or empty row space still expands / collapses. Files that no longer exist are struck through and can't be previewed.
-- Previews open in a separate sidebar tab; returning to Context restores the tab, scroll position, selected step and filters.
+- Clicking the file name previews previewable types in Desktop (pointer cursor and hover highlight); clicking a directory or empty row space still expands / collapses. Files that no longer exist are struck through and can't be previewed.
+- Local workspace HTML opens in Desktop's isolated browser preview (relative styles, scripts and images load normally). Markdown, images / SVG and other previewable text / code render in the Context panel's preview layer (native Markdown, the image viewer with zoom on click, and the Desktop Files code viewer via `codeView`). Files outside the project folder also open in the preview layer through the native Files viewer.
+- On desktop the preview overlays Context while keeping the Context panel mounted, so closing it with the back button or Escape restores the same tab, scroll position, selected step and filters. Switching between the Overview / Details / Fleet tabs also keeps each tab's previous scroll position, including nested scroll lists. In narrow windows the preview opens as a sidebar view while the cached Context view stays mounted. When browser preview is unavailable or in remote workspaces, the preview offers retry and **Open source / Open in default app** fallbacks; the inline HTML fallback does not load relative assets. Known limit: natively rendered Markdown does not show workspace-local inline images, though relative links still resolve from the document's folder.
 - Expanding a file shows each operation's tool, match / line counts, additions and deletions, time and `Tturn Sstep`; nested shell / read / write / edit / grep calls inside Code Mode also count.
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -185,7 +186,7 @@ Walk up from the current session to the root, then expand the whole sub-agent tr
 
 ### Fleet tree
 
-One card per agent: status dot, title, agent / model, input↑ / output↓ tokens, models.dev estimated cost (falling back to provider-reported), context composition bar, duration, steps and share of the model window. Parents are centered above their children and leaves share the width; when wider than the sidebar the tree wraps into rows and keeps the connectors. Siblings sort oldest first and children sit right below their parent.
+One card per agent: status dot, title, agent / model, input↑ / output↓ tokens, cost (provider-reported, estimated from models.dev when zero or missing), context composition bar, duration, steps and share of the model window. Parents are centered above their children and leaves share the width; when wider than the sidebar the tree wraps into rows and keeps the connectors. Siblings sort oldest first and children sit right below their parent.
 
 [![Fleet tree](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-tree.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-tree.png)
 
@@ -217,13 +218,11 @@ Reads `subagent` / `task` tool calls from the parent session: matches the `sessi
 ```bash
 corepack enable
 pnpm install
-pnpm test       # vitest: node for host / shared, jsdom for client
-pnpm coverage   # writes an HTML report to coverage/
-pnpm typecheck
-pnpm build      # emits dist/gui-experimental.cjs and dist/index.js
+pnpm check      # typecheck + tests + coverage (42 gated files at 100%)
+pnpm build      # emits dist/index.js, dist/rpc.js, gui/init.js and gui/locales/
 ```
 
-Tests are organized by layer: `tests/host`, `tests/shared` and `tests/client`; fixtures and mount helpers live beside each layer or in `tests/client/helpers`. Component tests get a host `PluginContext` from `tests/client/helpers/mount.tsx`, so no Desktop instance is needed.
+Tests are organized by layer: `tests/host`, `tests/shared` and `tests/gui`. GUI tests use pure logic / fake nodes and render harnesses, so no Desktop instance is needed; after changing `src/gui`, run `node scripts/build-gui.mjs` or `pnpm build` to refresh `gui/init.js`.
 
 ## Like it?
 

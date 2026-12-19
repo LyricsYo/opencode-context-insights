@@ -14,20 +14,39 @@ export interface ImageSize {
 
 const HEAD_BYTES = 1024
 
+const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+const B64_LOOKUP: Record<string, number> = {}
+for (let index = 0; index < B64_ALPHABET.length; index++) B64_LOOKUP[B64_ALPHABET[index]] = index
+
+/** Pure-JS base64 prefix decoder: the Psychoscript VM does not guarantee `atob`. */
+function base64Head(chunk: string): Uint8Array | undefined {
+  const clean = chunk.replace(/\s+/g, "")
+  if (clean.length === 0 || clean.length % 4 !== 0) return undefined
+  const bytes: number[] = []
+  for (let index = 0; index < clean.length; index += 4) {
+    const a = B64_LOOKUP[clean[index]]
+    const b = B64_LOOKUP[clean[index + 1]]
+    if (a === undefined || b === undefined) return undefined
+    const cChar = clean[index + 2]
+    const dChar = clean[index + 3]
+    const c = cChar === "=" ? undefined : B64_LOOKUP[cChar]
+    const d = dChar === "=" ? undefined : B64_LOOKUP[dChar]
+    if ((cChar !== "=" && c === undefined) || (dChar !== "=" && d === undefined)) return undefined
+    const triple = (a << 18) | (b << 12) | ((c ?? 0) << 6) | (d ?? 0)
+    bytes.push((triple >> 16) & 0xff)
+    if (c !== undefined) bytes.push((triple >> 8) & 0xff)
+    if (d !== undefined) bytes.push(triple & 0xff)
+  }
+  return Uint8Array.from(bytes)
+}
+
 function headOf(data: string | Uint8Array, bytes = HEAD_BYTES): Uint8Array | undefined {
   if (data instanceof Uint8Array) return data.subarray(0, bytes)
   const comma = data.startsWith("data:") ? data.indexOf(",") : -1
   const payload = comma >= 0 ? data.slice(comma + 1) : data
   const take = Math.min(payload.length, Math.ceil(bytes / 3) * 4)
   const chunk = payload.slice(0, take - (take % 4))
-  try {
-    const binary = atob(chunk)
-    const out = new Uint8Array(binary.length)
-    for (let index = 0; index < binary.length; index++) out[index] = binary.charCodeAt(index)
-    return out
-  } catch {
-    return undefined
-  }
+  return base64Head(chunk)?.subarray(0, bytes)
 }
 
 const be16 = (bytes: Uint8Array, at: number) => (bytes[at] << 8) | bytes[at + 1]

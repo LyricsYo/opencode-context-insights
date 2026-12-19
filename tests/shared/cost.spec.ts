@@ -69,7 +69,7 @@ test("cost uses uncached input, cache reads/writes and output", () => {
   assert.ok(Math.abs(reasoned - 0.001613682) < 1e-12)
 })
 
-test("buildCost estimates priced steps and falls back to provider cost", () => {
+test("buildCost prefers reported costs and estimates only when reported is zero", () => {
   const book = buildPriceBook(raw)
   assert.ok(book)
   const messages = [
@@ -83,7 +83,7 @@ test("buildCost estimates priced steps and falls back to provider cost", () => {
       type: "compaction",
       status: "completed",
       model: { providerID: "litellm-2", id: "deepseek-v4.1-flash" },
-      tokens: { input: 0, output: 0, cache: { read: 0, write: 0 } },
+      tokens: { input: 1_000_000, output: 0, cache: { read: 0, write: 0 } },
       cost: 0,
     },
     {
@@ -102,11 +102,30 @@ test("buildCost estimates priced steps and falls back to provider cost", () => {
   ]
   const stats = buildCost(messages, book)
   assert.equal(stats.steps, 2)
-  assert.equal(stats.estimated, 2)
-  assert.equal(stats.fallback, 1)
-  assert.ok(Math.abs(stats.total - (0.00097884 + 1.23)) < 1e-12)
+  assert.equal(stats.estimated, 1)
+  assert.equal(stats.fallback, 2)
+  assert.ok(Math.abs(stats.total - (9 + 0.15 + 1.23)) < 1e-12)
   // Two assistant steps plus the completed compaction call were priced.
   assert.ok(Math.abs(stats.average - stats.total / 3) < 1e-12)
+})
+
+test("buildCost estimates zero or missing reported costs from models.dev and keeps unpriced zeros", () => {
+  const book = buildPriceBook(raw)
+  assert.ok(book)
+  const tokens = { input: 1_000_000, output: 0, cache: { read: 0, write: 0 } }
+  const stats = buildCost(
+    [
+      { type: "assistant", model: { providerID: "litellm-2", id: "deepseek-v4.1-flash" }, tokens, cost: 0 },
+      { type: "assistant", model: { providerID: "litellm-2", id: "deepseek-v4.1-flash" }, tokens },
+      { type: "assistant", model: { providerID: "litellm-2", id: "acme-private-2099" }, tokens, cost: 0 },
+      { type: "assistant", model: null, tokens, cost: 0 },
+    ],
+    book,
+  )
+  assert.equal(stats.steps, 4)
+  assert.equal(stats.estimated, 2)
+  assert.equal(stats.fallback, 2)
+  assert.ok(Math.abs(stats.total - 0.3) < 1e-12)
 })
 
 test("a book rebuilt from host entries resolves the same rates", () => {

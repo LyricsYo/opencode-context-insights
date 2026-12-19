@@ -6,7 +6,7 @@
  * contract and method list, and the client gates optional calls on it.
  */
 
-export const HOST_CONTRACT = 1
+export const HOST_CONTRACT = 3
 
 export interface HostInfo {
   readonly plugin: string
@@ -18,4 +18,17 @@ export interface HostInfo {
 }
 
 /** Methods every host build must provide; a gap means the panel needs an app restart. */
-export const REQUIRED_HOST_METHODS = ["snapshot", "header", "headers"] as const
+export const REQUIRED_HOST_METHODS = [
+  "snapshot",
+  "header",
+  "headers",
+  "ingest",
+  "analyze",
+  "toolScan",
+  "browser",
+  "browserDetail",
+  "brief",
+  "commandOutput",
+  "fleet",
+  "fleetDetail",
+] as const

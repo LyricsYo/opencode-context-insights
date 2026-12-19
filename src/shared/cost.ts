@@ -3,10 +3,10 @@ import { priceModelId } from "./priceIdentity.ts"
 /**
  * Cost estimates from the models.dev list price book.
  *
- * OpenCode already carries models.dev rates for many providers, but gateways
- * such as LiteLLM expose custom model IDs with an empty cost array. This
- * resolver looks the billed (provider, model) pair up in the same book and
- * falls back to the maker's branch, then to any matching listing.
+ * Billed calls prefer the provider-reported cost. When that cost is zero or
+ * absent (some gateways report zero), the resolver looks the billed
+ * (provider, model) pair up in the same book and falls back to the maker's
+ * branch, then to any matching listing.
  */
 
 
@@ -44,6 +44,19 @@ export interface CostTokens {
   readonly cache: { readonly read: number; readonly write: number }
 }
 
+/** Compact descendant session fields the GUI sends for family cost estimates. */
+export interface CostChild {
+  readonly id: string
+  readonly cost?: number | null
+  readonly tokens?: CostTokens | null
+  readonly model?: { readonly providerID: string; readonly id: string } | null
+}
+
+export interface CostValue {
+  readonly cost: number
+  readonly estimated: boolean
+}
+
 interface CostMessage {
   readonly type: string
   readonly status?: string
@@ -57,9 +70,9 @@ export interface CostStats {
   /** Mean cost per priced call, including completed compactions. */
   readonly average: number
   readonly steps: number
-  /** Calls priced from models.dev. */
+  /** Calls priced from models.dev because the reported cost was zero or missing. */
   readonly estimated: number
-  /** Calls whose model was not in the book; their provider cost was used. */
+  /** Calls that used the reported cost, or zero when no price was available. */
   readonly fallback: number
 }
 
@@ -98,6 +111,36 @@ function stringOf(value: unknown): string | undefined {
 
 function numberOf(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined
+}
+
+/** A positive reported cost; zero or missing means the provider reported no charge. */
+export function reportedCostOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+function tokensOf(value: unknown): CostTokens | undefined {
+  const tokens = objectOf(value)
+  const cache = objectOf(tokens?.cache)
+  if (tokens === undefined || cache === undefined) return undefined
+  const input = numberOf(tokens.input)
+  const output = numberOf(tokens.output)
+  const read = numberOf(cache.read)
+  const write = numberOf(cache.write)
+  if (input === undefined || output === undefined || read === undefined || write === undefined) return undefined
+  const reasoning = numberOf(tokens.reasoning)
+  return {
+    input,
+    output,
+    ...(reasoning === undefined ? {} : { reasoning }),
+    cache: { read, write },
+  }
+}
+
+function modelOf(value: unknown): { readonly providerID: string; readonly id: string } | undefined {
+  const model = objectOf(value)
+  const providerID = stringOf(model?.providerID)
+  const id = stringOf(model?.id)
+  return providerID === undefined || id === undefined ? undefined : { providerID, id }
 }
 
 function lower(value: string): string {
@@ -265,11 +308,12 @@ export function buildPriceBook(raw: unknown): PriceBook | undefined {
       const model = objectOf(value)
       const rate = rateOf(model?.cost)
       if (rate === undefined) continue
+      const canonical = stringOf(model?.canonical_model_id)
       const entry: PriceEntry = {
         provider: providerID,
         model: modelID,
         rate,
-        canonical: stringOf(model?.canonical_model_id),
+        ...(canonical === undefined ? {} : { canonical }),
       }
       entries.push(entry)
       addEntry(byProvider, byModel, entry)
@@ -326,7 +370,46 @@ export function estimateCost(tokens: CostTokens, price: Price): number {
   )
 }
 
-/** Session cost from each billed call's provider/model rate; provider cost is the fallback. */
+/** Validates the compact descendant summaries sent with an analysis request. */
+export function costChildren(value: unknown): CostChild[] {
+  if (!Array.isArray(value)) return []
+  const children: CostChild[] = []
+  const seen = new Set<string>()
+  for (const raw of value) {
+    const child = objectOf(raw)
+    const id = stringOf(child?.id)
+    if (child === undefined || id === undefined || seen.has(id)) continue
+    seen.add(id)
+    const cost = numberOf(child.cost)
+    const tokens = tokensOf(child.tokens)
+    const model = modelOf(child.model)
+    children.push({
+      id,
+      ...(cost === undefined ? {} : { cost }),
+      ...(tokens === undefined ? {} : { tokens }),
+      ...(model === undefined ? {} : { model }),
+    })
+  }
+  return children
+}
+
+export function costChildrenKey(children: readonly CostChild[]): string {
+  return JSON.stringify(children)
+}
+
+/** Reported session cost, or a models.dev estimate from session tokens when it is zero or missing. */
+export function sessionCostOf(session: CostChild, book?: PriceBook): CostValue {
+  const reported = reportedCostOf(session.cost)
+  if (reported !== undefined) return { cost: reported, estimated: false }
+  if (session.tokens === undefined || session.tokens === null || session.model === undefined || session.model === null) {
+    return { cost: 0, estimated: false }
+  }
+  const price = priceOf(book, session.model.providerID, session.model.id)
+  if (price === undefined) return { cost: 0, estimated: false }
+  return { cost: estimateCost(session.tokens, price), estimated: true }
+}
+
+/** Session cost from each billed call: provider-reported cost first, models.dev estimate when it is zero or missing. */
 export function buildCost(messages: readonly CostMessage[], book?: PriceBook): CostStats {
   let total = 0
   let steps = 0
@@ -336,62 +419,25 @@ export function buildCost(messages: readonly CostMessage[], book?: PriceBook): C
     if (message.type !== "assistant" && message.type !== "compaction") continue
     if (message.type === "compaction" && message.status !== "completed") continue
     if (message.tokens === undefined || message.tokens === null) continue
-    const price =
-      message.model === undefined || message.model === null
-        ? undefined
-        : priceOf(book, message.model.providerID, message.model.id)
-    total += price === undefined ? (message.cost ?? 0) : estimateCost(message.tokens, price)
+    const reported = reportedCostOf(message.cost)
+    if (reported !== undefined) {
+      total += reported
+      fallback += 1
+    } else {
+      const price =
+        message.model === undefined || message.model === null
+          ? undefined
+          : priceOf(book, message.model.providerID, message.model.id)
+      if (price === undefined) {
+        fallback += 1
+      } else {
+        total += estimateCost(message.tokens, price)
+        estimated += 1
+      }
+    }
     if (message.type === "assistant") steps += 1
-    if (price === undefined) fallback += 1
-    else estimated += 1
   }
   // Compaction calls are priced too, so the per-call mean uses every priced row.
   const priced = estimated + fallback
   return { total, average: priced > 0 ? total / priced : 0, steps, estimated, fallback }
-}
-
-const PRICE_URL = "https://models.dev/api.json"
-const PRICE_TTL = 60 * 60 * 1000
-const PRICE_BACKOFF = 30 * 1000
-const PRICE_TIMEOUT = 8_000
-let cache: { at: number; book: PriceBook } | undefined
-let pending: Promise<PriceBook | undefined> | undefined
-let failedAt = 0
-let version = 0
-
-/** Bumped when a fresh catalogue lands, so clients can invalidate resolved rates. */
-export function priceBookVersion(): number {
-  return version
-}
-
-/** Loads the models.dev catalogue once per hour; failures leave the provider cost in place. */
-export function loadPriceBook(): Promise<PriceBook | undefined> {
-  if (cache !== undefined && Date.now() - cache.at < PRICE_TTL) return Promise.resolve(cache.book)
-  if (pending !== undefined) return pending
-  if (cache === undefined && failedAt !== 0 && Date.now() - failedAt < PRICE_BACKOFF) {
-    return Promise.resolve(undefined)
-  }
-  // shortcut: one shared catalogue with a one-hour TTL; add a persisted copy if panels must work offline.
-  const signal = typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(PRICE_TIMEOUT) : undefined
-  pending = fetch(PRICE_URL, { signal })
-    .then((response) => {
-      if (!response.ok) throw new Error(`models.dev ${response.status}`)
-      return response.json()
-    })
-    .then((raw) => {
-      const book = buildPriceBook(raw)
-      if (book === undefined) throw new Error("invalid models.dev catalogue")
-      cache = { at: Date.now(), book }
-      version += 1
-      failedAt = 0
-      return book
-    })
-    .catch(() => {
-      failedAt = Date.now()
-      return cache?.book
-    })
-    .finally(() => {
-      pending = undefined
-    })
-  return pending
 }

@@ -1,6 +1,6 @@
 {
   "name": "opencode-context-insights",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Context insights for OpenCode Desktop: composition, window usage, evolution, compaction and the sub-agent fleet",
   "repository": {
     "type": "git",
@@ -19,18 +19,17 @@
   "license": "MIT",
   "exports": {
     ".": "./dist/index.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
-    "./rpc": "./dist/rpc.js",
-    "./locale/*.json": "./locale/*.json"
+    "./gui-experimental": "./gui/plugin.toml",
+    "./rpc": "./dist/rpc.js"
   },
   "files": [
     "src",
     "dist",
-    "locale/*.json"
+    "gui"
   ],
   "scripts": {
-    "build": "vite build && node scripts/build-host.mjs",
-    "prepare": "vite build && node scripts/build-host.mjs",
+    "build": "node scripts/build-host.mjs && node scripts/build-gui.mjs",
+    "prepare": "node scripts/build-host.mjs && node scripts/build-gui.mjs",
     "lint": "tsc -p tsconfig.lint.json --noEmit",
     "test": "vitest run",
     "coverage": "vitest run --coverage",
@@ -43,21 +42,14 @@
     "context"
   ],
   "dependencies": {
-    "@opencode/plugin": "2.2.6"
+    "@opencode/plugin": "2.6.4"
   },
   "devDependencies": {
-    "@opencode/client": "2.2.6",
+    "@opencode/client": "2.6.4",
     "@types/node": "^26.6.6",
     "@vitest/coverage-v8": "^5.1.1",
     "esbuild": "0.28.2",
-    "jsdom": "^31.0.1",
-    "solid-js": "^1.9.18",
     "typescript": "^7.0.2",
-    "vite": "^7.3.8",
-    "vite-plugin-solid": "^2.11.15",
     "vitest": "^5.1.1"
-  },
-  "peerDependencies": {
-    "solid-js": ">=1.9.0"
   }
 }

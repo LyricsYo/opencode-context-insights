@@ -23,8 +23,8 @@ describe("estimateTokens details", () => {
   })
 
   test("evicts the oldest cached text once the character budget is exceeded", () => {
-    for (let index = 0; index < 33; index++) {
-      const text = String(index).padStart(4, "0") + "x".repeat(127_996)
+    for (let index = 0; index < 600; index++) {
+      const text = String(index).padStart(4, "0") + "x".repeat(996)
       assert.ok(estimateTokens(text) > 0)
     }
     // The cache keeps working after eviction.

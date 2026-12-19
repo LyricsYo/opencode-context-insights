@@ -104,6 +104,18 @@ describe("buildSurface", () => {
 
     assert.equal(entries[0].files?.[0].name, "shot.png")
     assert.equal(entries[0].files?.[0].data, "aGk=")
+    const withMeta = buildSurface([
+      {
+        id: "u2",
+        type: "user",
+        text: "big",
+        files: [{ mime: "image/png", name: "big.png", source: "clipboard", width: 1920, height: 1080, bytes: 4096 }],
+        time: { created: at(1) },
+      },
+    ] as unknown as SessionMessageInfo[])
+    assert.equal(withMeta[0].files?.[0].width, 1920)
+    assert.equal(withMeta[0].files?.[0].height, 1080)
+    assert.equal(withMeta[0].files?.[0].bytes, 4096)
     assert.ok(entries[0].tokens > estimateTokens("look"))
     const tool = entries.find((entry) => entry.kind === "tool")
     assert.equal(tool?.files?.[0].name, "x.pdf")

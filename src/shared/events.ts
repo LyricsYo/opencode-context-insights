@@ -157,12 +157,14 @@ export function buildEvents(messages: readonly SessionMessageInfo[]): EventRow[]
         ...span,
       })
     } else if (message.type === "assistant") {
-      for (const part of message.content) {
+      for (let partIndex = 0; partIndex < message.content.length; partIndex++) {
+        const part = message.content[partIndex]
         if (part.type !== "tool") continue
         const skill = skillToolOf(part)
         if (skill !== undefined) {
           rows.push({
-            id: part.id,
+            // Same id as the browser skill row built from the assistant part index.
+            id: `${message.id}:${partIndex}`,
             at: part.time.created,
             kind: "skill",
             name: skill.name,

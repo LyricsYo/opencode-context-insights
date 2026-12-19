@@ -29,8 +29,24 @@ describe("host handshake", () => {
     assert.equal(info.contract, HOST_CONTRACT)
     assert.equal(info.storage, 1)
     assert.equal(info.app, "opencode")
-    assert.equal(info.appVersion, "2.2.6")
-    assert.deepEqual(info.methods, ["hello", "prices", "snapshot", "header", "headers", "headersMany"])
+    assert.equal(info.appVersion, "2.6.3")
+    assert.deepEqual(info.methods, [
+      "hello",
+      "prices",
+      "snapshot",
+      "header",
+      "headers",
+      "headersMany",
+      "ingest",
+      "analyze",
+      "toolScan",
+      "browser",
+      "browserDetail",
+      "brief",
+      "commandOutput",
+      "fleet",
+      "fleetDetail",
+    ])
   })
 })
 
@@ -145,12 +161,38 @@ describe("host RPC reads", () => {
     }) as typeof fetch
     try {
       const { handlers } = await setup()
-      const prices = (await handlers.prices({})) as { entries: unknown[]; ready: boolean; version: number }
-      assert.deepEqual(prices.entries, [])
+      const prices = (await handlers.prices({})) as { ready: boolean; version: number }
+      assert.equal("entries" in prices, false)
       assert.equal(prices.ready, false)
       assert.equal(typeof prices.version, "number")
     } finally {
       globalThis.fetch = realFetch
     }
+  })
+
+  test("wires the server-side analysis RPCs", async () => {
+    const { handlers } = await setup()
+    await handlers.ingest({ sessionID: "ses_x", mode: "reset", messages: [] })
+    const analysis = (await handlers.analyze({ sessionID: "ses_x" })) as { messageCount: number }
+    assert.equal(analysis.messageCount, 0)
+    const scan = (await handlers.toolScan({ sessionID: "ses_x" })) as { commands: unknown[]; files: unknown[] }
+    assert.deepEqual(scan.commands, [])
+    const groups = (await handlers.browser({ sessionID: "ses_x", includeStep: true, headerState: "pending" })) as {
+      groups: unknown[]
+    }
+    assert.ok(groups.groups.length > 0)
+    assert.deepEqual(
+      await handlers.browserDetail({ sessionID: "ses_x", includeStep: true, headerState: "pending", ids: [] }),
+      { details: {} },
+    )
+    const brief = (await handlers.brief({ sessionID: "ses_x", stepID: "missing" })) as { brief: unknown }
+    assert.ok(brief.brief !== undefined)
+    assert.deepEqual(await handlers.commandOutput({ sessionID: "ses_x", id: "missing" }), { output: "" })
+    const fleet = (await handlers.fleet({ currentID: "ses_x", now: 1, sessions: [], running: [] })) as {
+      forest: { nodes: unknown[] }
+    }
+    assert.equal(fleet.forest.nodes.length, 0)
+    const detail = (await handlers.fleetDetail({ sessionID: "ses_x" })) as { detail: { rows: unknown[] } }
+    assert.deepEqual(detail.detail.rows, [])
   })
 })

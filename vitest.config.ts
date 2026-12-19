@@ -1,41 +1,31 @@
 import { defineConfig } from "vitest/config"
-import solid from "vite-plugin-solid"
 
 // Specs import src/ directly, never dist/, so the suite needs no build step.
 export default defineConfig({
   test: {
     reporters: ["dot"],
-    projects: [
-      {
-        test: {
-          name: "node",
-          include: ["tests/shared/**/*.spec.ts", "tests/host/**/*.spec.ts"],
-          environment: "node",
-        },
-      },
-      {
-        // Components read the app's Solid context and DOM APIs, so they mount in jsdom.
-        plugins: [solid()],
-        resolve: { conditions: ["development", "browser"] },
-        test: {
-          name: "client",
-          include: ["tests/client/**/*.spec.ts", "tests/client/**/*.spec.tsx"],
-          environment: "jsdom",
-          css: true,
-          setupFiles: ["tests/client/setup.ts"],
-        },
-      },
-    ],
+    include: ["tests/shared/**/*.spec.ts", "tests/host/**/*.spec.ts", "tests/gui/**/*.spec.ts"],
+    environment: "node",
     coverage: {
       provider: "v8",
-      include: ["src/**/*.ts", "src/**/*.tsx"],
-      exclude: ["src/**/*.d.ts"],
-      reporter: [
-        ["text", { skipFull: true }],
-        "html",
+      include: [
+        "src/shared/**/*.ts",
+        "src/host/**/*.ts",
+        "src/gui/colors.ts",
+        "src/gui/styleMetrics.ts",
+        "src/gui/paging.ts",
+        "src/gui/palette.ts",
+        "src/gui/overviewZoom.ts",
+        "src/gui/panelSupport.ts",
+        "src/gui/state.ts",
+        "src/gui/trendTicks.ts",
+        "src/gui/ribbonLayout.ts",
+        "src/gui/milestoneText.ts",
+        "src/gui/fleetModel.ts",
       ],
+      exclude: ["src/**/*.d.ts"],
+      reporter: [["text", { skipFull: true }], "html"],
       reportsDirectory: "./coverage",
-      // Every shipped file carries tests for all of its statements, branches and functions.
       thresholds: {
         perFile: true,
         statements: 100,

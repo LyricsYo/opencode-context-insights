@@ -9,6 +9,7 @@ interface AttachmentLike {
   readonly data?: string
   readonly width?: number
   readonly height?: number
+  readonly bytes?: number
 }
 
 function sizeOf(attachment: AttachmentLike): { width: number; height: number } | undefined {
@@ -67,7 +68,7 @@ export function attachmentTokensOfMessage(message: SessionMessageInfo): number {
       tokens += fileTokensOf({
         name: file.name,
         mime: file.mime,
-        bytes: file.data === undefined ? undefined : bytesOfBase64(file.data),
+        bytes: file.bytes ?? (file.data === undefined ? undefined : bytesOfBase64(file.data)),
       })
     }
   }

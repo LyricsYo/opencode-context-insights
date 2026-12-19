@@ -81,18 +81,16 @@ interface ToolInput {
 }
 
 /** BMP ranges that count as one token per glyph. */
-const CJK = (code: number) =>
-  (code >= 0x2e80 && code <= 0x9fff) ||
-  (code >= 0xac00 && code <= 0xd7af) ||
-  (code >= 0xf900 && code <= 0xfaff) ||
-  (code >= 0xff00 && code <= 0xffef)
+const CJK_CLASS = "\\u2e80-\\u9fff\\uac00-\\ud7af\\uf900-\\ufaff\\uff00-\\uffef"
+const CJK_ANY_RE = new RegExp(`[${CJK_CLASS}]`)
+const CJK_RE = new RegExp(`[${CJK_CLASS}]`, "g")
 
 // The same message text is rescanned on every settle. V8 caches a string's hash, so a hit is cheap.
-// Skip very short or huge strings to bound memory and avoid streaming deltas evicting stable text.
+// Only short texts are kept: the plugin VM caps its heap at 64 MiB, and large tool outputs are the bulk of it.
 const tokenCache = new Map<string, number>()
 let tokenChars = 0
-const TOKEN_CACHE_CHARS = 4_000_000
-const TOKEN_CACHE_TEXT_MAX = 128_000
+const TOKEN_CACHE_CHARS = 512_000
+const TOKEN_CACHE_TEXT_MAX = 8_192
 const TOKEN_CACHE_TEXT_MIN = 64
 
 /** Rough token estimate: CJK glyphs count as one, other text as four characters per token. */
@@ -100,8 +98,9 @@ export function estimateTokens(text: string): number {
   if (!text) return 0
   const cached = tokenCache.get(text)
   if (cached !== undefined) return cached
+  // Count CJK in native regex code: a per-code-unit loop is very slow in the Psychoscript VM.
   let cjk = 0
-  for (let index = 0; index < text.length; index++) if (CJK(text.charCodeAt(index))) cjk += 1
+  if (CJK_ANY_RE.test(text)) cjk = text.length - text.replace(CJK_RE, "").length
   const value = Math.ceil(cjk + (text.length - cjk) / 4)
   if (text.length >= TOKEN_CACHE_TEXT_MIN && text.length <= TOKEN_CACHE_TEXT_MAX) {
     tokenCache.set(text, value)

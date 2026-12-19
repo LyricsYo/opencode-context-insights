@@ -1,4 +1,4 @@
-{
+﻿{
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",
@@ -11,5 +11,5 @@
     "types": ["node"]
   },
   "include": ["src", "tests"],
-  "exclude": ["src/client/**/*.tsx"]
+  "exclude": ["gui", "dist", "coverage"]
 }
