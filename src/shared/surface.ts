@@ -96,6 +96,7 @@ export function buildSurface(
   includeStep = true,
   all = false,
   kinds?: ReadonlySet<SurfaceKind>,
+  turnOffset = 0,
 ): SurfaceEntry[] {
   let end = messages.length - 1
   if (upto !== undefined) {
@@ -117,7 +118,7 @@ export function buildSurface(
     entries.push(entry.tokens === undefined ? { ...entry, tokens: estimateTokens(entry.text) } : { ...entry, tokens: entry.tokens })
   }
   const wanted = (kind: SurfaceKind) => kinds === undefined || kinds.has(kind)
-  let turn = 0
+  let turn = turnOffset
   let step = 0
   // Counters run over the whole log so labels stay aligned with the timeline after a compaction.
   for (let index = 0; index <= end; index++) {

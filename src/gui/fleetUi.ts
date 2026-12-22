@@ -126,7 +126,8 @@ export function fleetSetHover(r: RenderCtx, id: string | undefined): void {
 export function fleetHoverHandler(r: RenderCtx, id: string): any {
   return handler(r, (event: any) => {
     const entered = event?.entered !== false
-    fleetSetHover(r, entered ? id : undefined)
+    if (entered) fleetSetHover(r, id)
+    else if (r.ui.fleetHover === id) fleetSetHover(r, undefined)
   })
 }
 

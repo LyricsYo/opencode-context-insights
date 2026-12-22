@@ -44,6 +44,27 @@ export interface BrowserGroup {
   readonly key: Category
   readonly rows: readonly BrowserRow[]
   readonly tokens: number
+  /** Total row count on the host when `rows` omits unopened groups. */
+  readonly count?: number
+}
+
+export interface BrowserPageEntry {
+  readonly index: number
+  readonly category: Category
+  readonly row: BrowserRow
+}
+
+export interface BrowserPage {
+  readonly offset: number
+  readonly limit: number
+  readonly total: number
+  readonly tokens: number
+  readonly focusIndex?: number
+  readonly entries: readonly BrowserPageEntry[]
+}
+
+export function browserGroupCount(group: Pick<BrowserGroup, "rows" | "count">): number {
+  return group.count ?? group.rows.length
 }
 
 export interface StepBriefEntry {
@@ -118,12 +139,13 @@ export function buildBrowserGroups(
   header: HeaderDetail | null | undefined,
   upto?: string,
   includeStep = false,
+  turnOffset = 0,
 ): BrowserGroup[] {
   const rows = Object.fromEntries(CATEGORY_ORDER.map((category) => [category, [] as BrowserRow[]])) as Record<
     Category,
     BrowserRow[]
   >
-  const surface = buildSurface(messages, upto, includeStep)
+  const surface = buildSurface(messages, upto, includeStep, false, undefined, turnOffset)
   if (header) {
     header.summary.system.forEach((part, index) => {
       const text = header.system[index]?.text ?? ""
@@ -243,7 +265,7 @@ export function groupDeltas(
     const before = previous.get(group.key)
     deltas[group.key] = {
       tokens: group.tokens - (before?.tokens ?? 0),
-      items: group.rows.length - (before?.rows.length ?? 0),
+      items: browserGroupCount(group) - (before === undefined ? 0 : browserGroupCount(before)),
     }
   }
   return deltas

@@ -13,6 +13,7 @@ import {
   resolveLocalLink,
   splitFilePath,
   toFileUrl,
+  workspaceReadPath,
   type FilePreviewKind,
 } from "./panelSupport.ts"
 import { kids } from "./render.ts"
@@ -24,6 +25,7 @@ const PREVIEW_INSTANCE_KEY = "preview"
 interface PreviewEntry {
   readonly id: string
   readonly sessionId: string
+  readonly serverId: string
   readonly instance: string
   readonly outside: boolean
   directory: string
@@ -151,16 +153,40 @@ function pruneSessionEntries(env: Env, sessionId: string, keepInstance: string):
   }
 }
 
-function loadImage(env: Env, entry: PreviewEntry): void {
+function serverIdOf(env: Env, sessionId: string): string {
   try {
-    const image = env.services.Images?.LoadWorkspace?.(entry.relative)
-    if (image === null || image === undefined) {
-      entry.error = env.T("preview.imageUnavailable")
-    } else {
-      entry.image = image
+    const serverId =
+      env.services.Sessions?.Get?.(sessionId)?.serverId ??
+      env.services.Servers?.Current?.() ??
+      env.state.hostServerId
+    if (typeof serverId === "string" && serverId !== "") return serverId
+  } catch {
+    // fall through to the local server
+  }
+  return "local"
+}
+
+function loadImage(env: Env, entry: PreviewEntry): void {
+  const Images = env.services.Images
+  let image: any
+  try {
+    image = Images?.LoadWorkspace?.(entry.relative)
+  } catch {
+    // Local workspace images are unavailable on web/remote builds; read them through the server below.
+    image = undefined
+  }
+  if (image === null || image === undefined) {
+    try {
+      image = Images?.Load?.(workspaceReadPath(entry.relative, entry.directory))
+    } catch (error) {
+      entry.error = errorText(error) ?? env.T("preview.imageUnavailable")
+      return
     }
-  } catch (error) {
-    entry.error = errorText(error) ?? env.T("preview.imageUnavailable")
+  }
+  if (image === null || image === undefined) {
+    entry.error = env.T("preview.imageUnavailable")
+  } else {
+    entry.image = image
   }
 }
 
@@ -201,29 +227,49 @@ async function createHtmlEmbed(env: Env, entry: PreviewEntry, token: number, htm
 function loadText(env: Env, entry: PreviewEntry, token: number): void {
   const Workspace = env.services.Workspace
   spawnTask(async () => {
-    let result: any
+    let text: string | undefined
+    let failure: string | undefined
     try {
-      result = await Workspace.ReadFileAsync(entry.relative)
+      const result = await Workspace?.ReadFileAsync?.(entry.relative)
+      if (result !== null && result !== undefined && typeof result.text === "string") {
+        text = result.text
+      } else if (typeof result?.error === "string" && result.error !== "") {
+        failure = result.error
+      }
     } catch (error) {
-      result = { error: errorText(error) ?? env.T("preview.readFailed") }
+      failure = errorText(error)
+    }
+    if (text === undefined) {
+      try {
+        const res = await env.services.Server.RequestAsync(
+          "GET",
+          workspaceReadPath(entry.relative, entry.directory),
+          undefined,
+          { server: entry.serverId, timeout: 60 },
+        )
+        if (res?.ok === true && typeof res.text === "string") text = res.text
+        else if (typeof res?.error === "string" && res.error !== "") failure = res.error
+      } catch (error) {
+        failure = errorText(error) ?? failure
+      }
     }
     if (entry.closed || token !== entry.token || env.state.revoked) return
-    if (result === null || result === undefined || typeof result.text !== "string") {
+    if (text === undefined) {
       entry.loading = false
-      entry.error = (typeof result?.error === "string" && result.error !== "" ? result.error : undefined) ?? env.T("preview.readFailed")
+      entry.error = failure ?? env.T("preview.readFailed")
       entry.revision += 1
       env.previewChanged.Fire()
       return
     }
     if (entry.kind === "markdown") {
-      entry.text = result.text
+      entry.text = text
       entry.loading = false
       entry.revision += 1
       env.previewChanged.Fire()
       return
     }
     if (entry.kind === "html") {
-      await createHtmlEmbed(env, entry, token, result.text)
+      await createHtmlEmbed(env, entry, token, text)
       return
     }
     entry.loading = false
@@ -313,6 +359,7 @@ function ensureEntry(env: Env, sessionId: string, directory: string, instance: s
   entry = {
     id,
     sessionId,
+    serverId: serverIdOf(env, sessionId),
     instance,
     outside,
     directory,

@@ -60,6 +60,8 @@ export interface FleetDerived {
   readonly truncated: boolean
   readonly inspectedDetailStatus: "ready" | "pending" | "failed" | "idle"
   readonly inspectedDetailKey?: string
+  readonly inspectedServerId?: string
+  readonly inspectedDirectory?: string
 }
 
 export interface FleetInspectorUiState {
@@ -385,6 +387,12 @@ export function syncFleetNowTimer(rt: Runtime, running: boolean): void {
   }
 }
 
+function fleetHeadersSig(ds: { headers?: any[] } | undefined): string {
+  const list = ds?.headers ?? []
+  const tail = list[list.length - 1]
+  return `${list.length}:${tail?.at ?? 0}:${tail?.systemHash ?? ""}:${tail?.toolsHash ?? ""}`
+}
+
 export function fleetModelLimitOf(rt: Runtime, node: FleetNode): number | undefined {
   if (node.provider === undefined || node.model === undefined) return undefined
   try {
@@ -415,7 +423,7 @@ export function deriveFleet(r: RenderCtx): FleetDerived {
   const transcriptsSignature = entries
     .map((entry) => {
       const ds = entry.ds
-      return `${entry.id}:${ds.revision}:${ds.directory}:${ds.headersLoaded === true ? (ds.headers?.length ?? 0) : 0}:${ds.headerKey ?? ""}`
+      return `${entry.id}:${ds.revision}:${ds.directory}:${fleetHeadersSig(ds)}`
     })
     .join(",")
   const requestKey = [
@@ -595,19 +603,23 @@ export function deriveFleet(r: RenderCtx): FleetDerived {
   let inspectedDetail: FleetDetail | undefined
   let inspectedDetailStatus: "ready" | "pending" | "failed" | "idle" = "idle"
   let inspectedDetailKey: string | undefined
+  let inspectedServerId: string | undefined
+  let inspectedDirectory: string | undefined
   if (inspected !== undefined && response !== undefined) {
     const ds = state.datasets.get(inspected.id)
     const detailDirectory = ds?.directory ?? r.directory
+    const detailServerId = ds?.serverId ?? r.serverId
     const detailKey = [
       inspected.id,
       ds?.revision ?? 0,
       detailDirectory,
-      ds?.headersLoaded === true ? (ds.headers?.length ?? 0) : 0,
-      ds?.headerKey ?? "",
+      fleetHeadersSig(ds),
       priceVersionOf(state, detailDirectory),
     ].join("|")
     inspectedDetailKey = detailKey
-    inspectedDetail = ensureFleetDetail(env, inspected.id, detailKey, ds?.serverId ?? r.serverId, ds?.directory ?? r.directory)
+    inspectedServerId = detailServerId
+    inspectedDirectory = detailDirectory
+    inspectedDetail = ensureFleetDetail(env, inspected.id, detailKey, detailServerId, detailDirectory)
     inspectedDetailStatus = inspectedDetail !== undefined
       ? "ready"
       : state.fleetDetailFailed.has(detailKey)
@@ -648,6 +660,8 @@ export function deriveFleet(r: RenderCtx): FleetDerived {
     truncated: state.fleet.truncated === true,
     inspectedDetailStatus,
     inspectedDetailKey,
+    ...(inspectedServerId === undefined ? {} : { inspectedServerId }),
+    ...(inspectedDirectory === undefined ? {} : { inspectedDirectory }),
   }
 }
 

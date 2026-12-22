@@ -20,6 +20,8 @@ export interface SessionIndexOptions {
   readonly workspace?: string
   /** Collect per-step timing rows for the charts. */
   readonly timing?: boolean
+  /** Offset applied to turn numbers when a suffix of the transcript is loaded before older turns. */
+  readonly turnOffset?: number
 }
 
 export interface SessionIndex {
@@ -41,6 +43,7 @@ export function buildSessionIndex(
 ): SessionIndex {
   const steps: StepRow[] = []
   const rows: TokenStepRow[] = []
+  const turnOffset = options?.turnOffset ?? 0
   const stepTiming: StepTimingRow[] | undefined = options?.timing === true ? [] : undefined
   const commands: CommandRow[] | undefined = options?.tools === true ? [] : undefined
   const files: FileOpRow[] | undefined = options?.tools === true ? [] : undefined
@@ -114,7 +117,7 @@ export function buildSessionIndex(
       steps.push({
         id: message.id,
         at: message.time.created,
-        turn,
+        turn: turn + turnOffset,
         step,
         prompt: tokens.input + tokens.cache.read + tokens.cache.write,
         output: tokens.output,
@@ -140,7 +143,7 @@ export function buildSessionIndex(
       rows.push({
         id: message.id,
         at: message.time.created,
-        turn,
+        turn: turn + turnOffset,
         step,
         prompt: tokens.input + tokens.cache.read + tokens.cache.write,
         output: tokens.output + tokens.reasoning,
@@ -155,7 +158,7 @@ export function buildSessionIndex(
       compacted = false
       if (stepTiming !== undefined) {
         const measure = measureAssistant(message)
-        stepTiming.push(stepTimingRowOf(message, measure, turn, step))
+        stepTiming.push(stepTimingRowOf(message, measure, turn + turnOffset, step))
       }
     }
     for (const part of message.content) {
@@ -205,7 +208,7 @@ export function buildSessionIndex(
   return {
     steps,
     scan: { steps: rows, generated, tools: toolRowsOf(toolEntries) },
-    turnCount: turn,
+    turnCount: turn + turnOffset,
     eventCounts,
     eventTotal,
     ...(stepTiming !== undefined ? { stepTiming } : {}),

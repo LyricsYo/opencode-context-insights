@@ -114,7 +114,7 @@ function tabsNode(r: RenderCtx): any {
 export function renderPanel(env: any, view: any, props: any): any {
   const sessionId: string = props.sessionId
   const hostSession = env.services.Sessions.Get(sessionId)
-  const serverId: string = hostSession?.serverId ?? "local"
+  const serverId: string = hostSession?.serverId ?? env.services.Servers?.Current?.() ?? env.state.hostServerId ?? "local"
   const directory: string = props.directory || hostSession?.directory || ""
   const ds = datasetOf(env.state, sessionId, serverId, directory)
   const uiState = panelMemoryOf(sessionId).ui

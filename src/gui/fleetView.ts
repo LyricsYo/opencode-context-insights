@@ -174,6 +174,8 @@ export function renderFleetTree(r: RenderCtx, d: FleetDerived, baseVersion: stri
     baseVersion,
     "tree",
     fleetIdOf(layout),
+    fleetIdOf(d.heads),
+    fleetIdOf(d.activeOf),
     litKey,
     imageInfo.status,
     limitsKey,

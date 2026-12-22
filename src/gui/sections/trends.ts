@@ -44,6 +44,7 @@ import { overviewTicksOf, stepTickOf, visibleTurnLabels } from "../trendTicks.ts
 import {
   buildTrendBase,
   buildTrendView,
+  trendBaseCacheKey,
   durationPolylinesInRange,
   filterMilestoneMap,
   filterRibbonMilestones,
@@ -56,10 +57,11 @@ import {
   type TrendRow,
   type TrendView,
 } from "../trendModel.ts"
-import { ensureStepBrief, retryStepBrief, stepBriefStatusOf } from "../data.ts"
+import { ensureStepBrief, retryStepBrief, stepBriefStatusOf, stepBriefVersionOf } from "../data.ts"
 import {
   buildChartLinkMaps,
   buildTimingBase,
+  timingBaseCacheKey,
   timingGroupStepsOf,
   timingKeyOfTrend,
   timingRibbonMarkerOf,
@@ -146,6 +148,21 @@ function cardWidthOf(r: RenderCtx): number {
   return Math.max(180, r.width - 54)
 }
 
+/** Before the first full analysis lands, relative step/turn numbers of a trailing slice are not final. */
+function historyPartialOf(r: RenderCtx): boolean {
+  return r.ds.cache.historyPartial === true
+}
+
+/** Stable content key for an SVG string, so identical redraws reuse the same host image handle. */
+function svgContentKeyOf(svg: string): string {
+  let hash = 2166136261
+  for (let index = 0; index < svg.length; index++) {
+    hash ^= svg.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  return `${svg.length}:${(hash >>> 0).toString(36)}`
+}
+
 function trendPaneWidthOf(uiState: PanelUiState, cardWidth: number, overview: boolean): number {
   const base = cardWidth - TREND_AXIS_W - TREND_GAP_W
   const full = overview ? base : base - (uiState.trendDuration ? DURATION_AXIS_W + TREND_GAP_W : 0)
@@ -165,7 +182,7 @@ function selectedStepOf(base: SessionBase, id: string | undefined): StepRow | un
 }
 
 function trendBaseKeyOf(r: RenderCtx, base: SessionBase): string {
-  return `${base.key}|${r.ui.view}|${r.ui.granularity}|${r.ui.browserFlat ? "f" : (r.ui.browserOpen ?? "-")}`
+  return trendBaseCacheKey(base.key, r.ui, r.ui.view)
 }
 
 function trendBaseOf(r: RenderCtx, base: SessionBase, key: string): TrendBase {
@@ -188,7 +205,7 @@ function trendBaseOf(r: RenderCtx, base: SessionBase, key: string): TrendBase {
 }
 
 function timingBaseKeyOf(r: RenderCtx, base: SessionBase): string {
-  return `${base.key}|${r.ui.view}|${r.ui.timingGranularity}`
+  return timingBaseCacheKey(base.key, r.ui, r.ui.view)
 }
 
 function timingBaseOf(r: RenderCtx, base: SessionBase, key: string): TimingBase {
@@ -198,8 +215,11 @@ function timingBaseOf(r: RenderCtx, base: SessionBase, key: string): TimingBase 
   const value = buildTimingBase({
     view: r.ui.view,
     stepTiming: base.stepTiming,
+    turnTiming: base.turnTiming,
+    ...(base.timingSummary === undefined ? {} : { summary: base.timingSummary[r.ui.timingGranularity] }),
     granularity: r.ui.timingGranularity,
     t: r.env.T,
+    ribbon: r.ui.timingOverview,
   })
   cache.timingBase = { key, value }
   return value
@@ -923,7 +943,7 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
     scroll = scrollState(r, "trend", count, paneWidth)
     window = scroll.window
   }
-  const viewKey = `${baseKey}|${uiState.trendMode}|${uiState.trendAdaptive ? 1 : 0}|${window !== undefined ? `${window.from}:${window.to}` : "all"}`
+  const viewKey = `${baseKey}|${uiState.trendMode}|${uiState.trendAdaptive ? 1 : 0}|${window !== undefined ? `${window.from}:${window.to}` : "all"}|${overview ? "ribbon" : "bars"}`
   const viewHit = cache.trendView as { key: string; value: TrendView } | undefined
   let view: TrendView
   if (viewHit !== undefined && viewHit.key === viewKey) {
@@ -933,6 +953,7 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
       mode: uiState.trendMode,
       adaptive: uiState.trendAdaptive,
       window,
+      ribbon: overview,
     })
     cache.trendView = { key: viewKey, value: view }
   }
@@ -968,7 +989,15 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
     ? normalizeViewport(r, "trendZoom", "trendPanX", paneWidth, count)
     : { zoom: 1, panX: 0, maxPan: 0, maxZoom: 1, contentWidth: paneWidth }
   const layoutWidth = overview ? Math.max(1, Math.round(paneWidth * viewport.zoom)) : RIBBON_FALLBACK_WIDTH
-  const ribbonItems = layoutRibbonMilestones(filteredRibbon, layoutWidth, count)
+  const ribbonLayoutKey = `${baseKey}|${filterKey}|${layoutWidth}|${count}`
+  const ribbonHit = cache.trendRibbonItems as { key: string; value: RibbonItem[] } | undefined
+  let ribbonItems: RibbonItem[]
+  if (ribbonHit !== undefined && ribbonHit.key === ribbonLayoutKey) {
+    ribbonItems = ribbonHit.value
+  } else {
+    ribbonItems = layoutRibbonMilestones(filteredRibbon, layoutWidth, count)
+    cache.trendRibbonItems = { key: ribbonLayoutKey, value: ribbonItems }
+  }
 
   const selectedID = selectedIDOf(base, uiState)
   const selectedStep = selectedStepOf(base, selectedID)
@@ -988,7 +1017,7 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
   if (active !== undefined) {
     brief = ensureStepBrief(r.env, r.ds, active.id)
     briefStatus = brief !== undefined ? "ready" : stepBriefStatusOf(r.ds, active.id)
-    briefKey = `${active.id}:${briefStatus}`
+    briefKey = `${active.id}:${briefStatus}:${stepBriefVersionOf(r.ds, active.id)}`
   }
 
   const hoveredBucketRow = cache.trendBucketHover as string | undefined
@@ -1062,7 +1091,7 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
   let normalKey: string | undefined
   let overviewKey: string | undefined
   if (count > 0 && !overview) {
-    normalKey = [
+    const layoutKey = [
       viewKey,
       uiState.granularity,
       uiState.trendDuration ? 1 : 0,
@@ -1072,8 +1101,9 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
       renderTo,
       surfaceWidth,
     ].join("|")
-    normalImage = resolveSvgImage(r, "trend-normal", normalKey, () =>
-      buildTrendBarsSvg({
+    let built = cache.trendNormalSvg as { key: string; svg: string; content: string } | undefined
+    if (built === undefined || built.key !== layoutKey) {
+      const svg = buildTrendBarsSvg({
         rows: trendBase.rows,
         deltas: trendBase.deltas,
         from: renderFrom,
@@ -1089,8 +1119,12 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
         ink: r.palette.inkHex,
         top: TREND_TOP,
         height: TREND_HEIGHT,
-      }),
-    )
+      })
+      built = { key: layoutKey, svg, content: svgContentKeyOf(svg) }
+      cache.trendNormalSvg = built
+    }
+    normalKey = built.content
+    normalImage = resolveSvgImage(r, "trend-normal", normalKey, () => built.svg)
     if (scroll !== undefined && scroll.contentWidth > scroll.paneWidth + 0.5) {
       transparentImage = resolveTransparentImage(r)
     }
@@ -1100,7 +1134,7 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
         `${item.index}:${item.to}:${item.x.toFixed(3)}:${item.rowID}:${item.maxIcons}:${item.align ?? ""}:${item.group.lead}:${item.group.flags.map((flag) => `${flag.kind}${flag.count}`).join(",")}`,
       )
       .join(";")
-    overviewKey = [
+    const overviewLayoutKey = [
       viewKey,
       uiState.granularity,
       filterKey,
@@ -1108,12 +1142,13 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
       markerSig,
       r.palette.inkHex,
     ].join("|")
-    const markers = ribbonItems.map((item) => ({
-      x: item.x,
-      color: MILESTONE_COLOR[item.group.lead],
-    }))
-    overviewImage = resolveSvgImage(r, "trend-overview", overviewKey, () =>
-      buildTrendRibbonSvg({
+    let built = cache.trendOverviewSvg as { key: string; svg: string; content: string } | undefined
+    if (built === undefined || built.key !== overviewLayoutKey) {
+      const markers = ribbonItems.map((item) => ({
+        x: item.x,
+        color: MILESTONE_COLOR[item.group.lead],
+      }))
+      const svg = buildTrendRibbonSvg({
         polygons: view.ribbon.polygons,
         markers,
         focusCat: uiState.trendRibbonCat,
@@ -1122,8 +1157,12 @@ function prepareTrend(r: RenderCtx, base: SessionBase): TrendPrep {
         viewW: 1000,
         pixelWidth: 1000,
         height: TREND_HEIGHT,
-      }),
-    )
+      })
+      built = { key: overviewLayoutKey, svg, content: svgContentKeyOf(svg) }
+      cache.trendOverviewSvg = built
+    }
+    overviewKey = built.content
+    overviewImage = resolveSvgImage(r, "trend-overview", overviewKey, () => built.svg)
     if (viewport.maxPan > 0.5) transparentImage = resolveTransparentImage(r)
   }
 
@@ -1192,7 +1231,7 @@ function trendNoteNode(prep: TrendPrep): any {
   const t = r.env.T
   const uiState = r.ui
   const children: any[] = [
-    Muted(r, t("trend.counts", { turns: String(base.turnCount), steps: String(base.steps.length) }), { size: 11 }),
+    Muted(r, t("trend.counts", { turns: String(base.turnCount), steps: historyPartialOf(r) ? "…" : String(base.steps.length) }), { size: 11 }),
     Muted(r, t("trend.hint"), { size: 11 }),
   ]
   if (trendBase.missingCount > 0) {
@@ -1923,7 +1962,7 @@ function normalTrendChartNode(prep: TrendPrep): any {
       )
     }
     const tick = stepTickOf(uiState.granularity, index)
-    if (tick !== undefined) {
+    if (tick !== undefined && !historyPartialOf(r)) {
       overlays.push(stepTickLabelNode(r, x + TREND_BAR - 1, String(tick), 20))
     }
   }
@@ -2295,7 +2334,7 @@ function overviewTrendNode(prep: TrendPrep): any {
     if (changed) commitUi(r)
   }
 
-  const ticks = overviewTicksOf(trendBase.rows, uiState.granularity)
+  const ticks = historyPartialOf(r) && uiState.granularity === "step" ? [] : overviewTicksOf(trendBase.rows, uiState.granularity)
   const tickNodes = ticks.flatMap((tick) => {
     const screenX = (tick.x / 100) * contentWidth - panX
     if (screenX < -40 || screenX > paneWidth + 40) return []
@@ -2660,19 +2699,110 @@ function overviewTrendNode(prep: TrendPrep): any {
     { key: "trend-overview", w: "full", gap: TREND_GAP_W, align: "start" },
     kids(axis, main),
   )
-  const note = Muted(r, t("trend.overviewNote", { count: String(count), max: fmt(view.ribbon.max) }), { size: 12 })
+  const note = Muted(r, t("trend.overviewNote", { count: historyPartialOf(r) ? "…" : String(count), max: fmt(view.ribbon.max) }), { size: 12 })
   return ui.col({ w: "full", gap: 4 }, kids(chartRow, note))
+}
+
+function trendDetailVersionOf(prep: TrendPrep): string {
+  const { r, base, active, activeDelta, activeStep, cacheRate, detailMilestones, bucketDetail, hiddenFlagCount, trendBase } = prep
+  if (active === undefined) return ""
+  const t = r.env.T
+  const by = active.byCategory
+  const delta = activeDelta
+  const flags =
+    detailMilestones === undefined
+      ? ""
+      : detailMilestones.flags
+          .map((flag) => `${flag.kind}:${flag.count}:${flag.value ?? ""}:${milestoneFlagTitleOf(t, flag)}`)
+          .join("~")
+  return [
+    active.id,
+    active.turn,
+    "step" in active ? active.step : "",
+    "steps" in active ? active.steps : "",
+    base.turnStepCounts.get(active.turn) ?? "",
+    active.at,
+    active.total,
+    active.prompt,
+    active.output,
+    active.duration ?? "",
+    active.wait,
+    active.delegation,
+    active.headerMissing === true ? 1 : 0,
+    by.system,
+    by.tools,
+    by.user,
+    by.injected,
+    by.skills,
+    by.assistant,
+    by.reasoning,
+    by.toolCalls,
+    by.toolResults,
+    delta?.system ?? 0,
+    delta?.tools ?? 0,
+    delta?.user ?? 0,
+    delta?.injected ?? 0,
+    delta?.skills ?? 0,
+    delta?.assistant ?? 0,
+    delta?.reasoning ?? 0,
+    delta?.toolCalls ?? 0,
+    delta?.toolResults ?? 0,
+    prep.activeNet,
+    cacheRate,
+    activeStep?.cacheRead ?? "",
+    activeStep?.cacheWrite ?? "",
+    flags,
+    hiddenFlagCount,
+    bucketDetail === undefined ? "" : bucketRangeText(t, trendBase, r.ui.granularity, bucketDetail),
+    bucketDetail === undefined ? 0 : 1,
+    r.ui.trendMode,
+    r.ui.granularity,
+    r.palette.key,
+    localeOf(r),
+  ].join("|")
 }
 
 export function renderTrendSection(r: RenderCtx, base: SessionBase): any {
   const t = r.env.T
   const uiState = r.ui
   const prep = prepareTrend(r, base)
+  const chartVersion = [
+    "trend-chart",
+    revOf(r, "ui"),
+    revOf(r, "hover"),
+    base.key,
+    uiState.view,
+    uiState.granularity,
+    uiState.trendMode,
+    uiState.trendDuration ? 1 : 0,
+    uiState.trendOverview ? 1 : 0,
+    uiState.trendAdaptive ? 1 : 0,
+    uiState.trendHover ?? "-",
+    uiState.trendPreview ?? "-",
+    uiState.selected ?? "-",
+    uiState.browserLive ? 1 : 0,
+    uiState.browserOpen ?? "-",
+    uiState.browserFlat ? 1 : 0,
+    uiState.trendZoom,
+    uiState.trendPanX,
+    uiState.trendRibbonCat ?? "-",
+    prep.filterKey,
+    prep.hoveredBucketRow ?? "-",
+    prep.scroll?.left ?? 0,
+    prep.renderFrom,
+    prep.renderTo,
+    imageVersion(prep.normalImage),
+    imageVersion(prep.overviewImage),
+    imageVersion(prep.transparentImage),
+    r.width,
+    r.palette.key,
+    r.reducedMotion ? 1 : 0,
+    localeOf(r),
+  ].join("|")
+  const detailVersion = trendDetailVersionOf(prep)
+  const briefVersion = [prep.briefKey ?? "-", r.palette.key, r.reducedMotion ? 1 : 0, localeOf(r)].join("|")
   const version = [
     "trend-section",
-    revOf(r, "data"),
-    revOf(r, "structure"),
-    revOf(r, "settle"),
     revOf(r, "ui"),
     revOf(r, "hover"),
     base.key,
@@ -2717,12 +2847,25 @@ export function renderTrendSection(r: RenderCtx, base: SessionBase): any {
         milestoneLegendNode(prep),
       )
     }
-    const children: any[] = [trendNoteNode(prep), trendDetailNode(prep)]
-    if (!prep.overview) children.push(normalTrendChartNode(prep))
-    else children.push(overviewTrendNode(prep))
-    children.push(trendLegendNode(prep))
-    children.push(milestoneLegendNode(prep))
-    children.push(trendBriefNode(prep))
+    const detailNode =
+      prep.active === undefined
+        ? null
+        : r.view.Memo("trend-detail-card", detailVersion, () => trendDetailNode(prep))
+    const chartNode = r.view.Memo("trend-chart", chartVersion, () =>
+      !prep.overview ? normalTrendChartNode(prep) : overviewTrendNode(prep),
+    )
+    const briefNode =
+      prep.active === undefined
+        ? null
+        : r.view.Memo("trend-brief-card", briefVersion, () => trendBriefNode(prep))
+    const children: any[] = [
+      trendNoteNode(prep),
+      detailNode,
+      chartNode,
+      trendLegendNode(prep),
+      milestoneLegendNode(prep),
+      briefNode,
+    ]
     return Section(
       r,
       { title: t("trend.title"), key: "trend", actions: trendToolbar(r, prep) },
@@ -3189,7 +3332,7 @@ function normalTimingChartNode(prep: TimingPrep): any {
       )
     }
     const tick = stepTickOf(uiState.timingGranularity, index)
-    if (tick !== undefined) {
+    if (tick !== undefined && !historyPartialOf(r)) {
       overlays.push(stepTickLabelNode(r, x + TREND_BAR - 1, String(tick), 0))
     }
   }
@@ -3430,7 +3573,7 @@ function overviewTimingNode(prep: TimingPrep): any {
     if (changed) commitUi(r)
   }
 
-  const ticks = overviewTicksOf(timingBase.rows, uiState.timingGranularity)
+  const ticks = historyPartialOf(r) && uiState.timingGranularity === "step" ? [] : overviewTicksOf(timingBase.rows, uiState.timingGranularity)
   const tickNodes = ticks.flatMap((tick) => {
     const screenX = (tick.x / 100) * contentWidth - panX
     if (screenX < -40 || screenX > paneWidth + 40) return []
@@ -3698,9 +3841,6 @@ export function renderTimingTrendSection(r: RenderCtx, base: SessionBase): any {
   const prep = prepareTiming(r, base)
   const version = [
     "timing-trend-section",
-    revOf(r, "data"),
-    revOf(r, "structure"),
-    revOf(r, "settle"),
     revOf(r, "ui"),
     revOf(r, "hover"),
     base.key,
@@ -3727,7 +3867,7 @@ export function renderTimingTrendSection(r: RenderCtx, base: SessionBase): any {
 
   return r.view.Memo("timing-trend-section", version, () => {
     const children: any[] = [
-      Muted(r, t("trend.counts", { turns: String(base.turnCount), steps: String(base.steps.length) }), { size: 11 }),
+      Muted(r, t("trend.counts", { turns: String(base.turnCount), steps: historyPartialOf(r) ? "…" : String(base.steps.length) }), { size: 11 }),
     ]
     if (prep.timingBase.rows.length === 0) {
       children.push(Muted(r, t("timing.trend.empty")))

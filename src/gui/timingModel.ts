@@ -1,41 +1,39 @@
 import {
   buildTurnTiming,
   span,
+  timingChartTotal,
+  timingSummaryOf,
+  timingTrendKey,
+  timingTrendTotal,
   type StepRow,
   type StepTimingRow,
+  type TimingGroup,
+  type TimingRow,
+  type TimingSummary,
   type TokenStepRow,
   type TokenTurnRow,
   type TurnTimingRow,
 } from "../shared/report.ts"
-import { NO_STEP_TIMING, stackedRibbon, TIMING_COLOR, type PanelView } from "./panelSupport.ts"
+import { NO_STEP_TIMING, stackedRibbon, TIMING_COLOR, type PanelUiState, type PanelView } from "./panelSupport.ts"
 import { TREND_PAD } from "./styleMetrics.ts"
 
-export type TimingRow = StepTimingRow | TurnTimingRow
+export { timingChartTotal, timingTrendKey, timingTrendTotal }
+export type { TimingGroup, TimingRow, TimingSummary }
+
+/** Cache key shared by the Details renderer and the async prewarm task. */
+export function timingBaseCacheKey(
+  baseKey: string,
+  ui: Pick<PanelUiState, "timingGranularity" | "timingOverview">,
+  view: PanelView,
+): string {
+  return `${baseKey}|${view}|${ui.timingGranularity}|${ui.timingOverview ? 1 : 0}`
+}
 
 export interface TimingSegment {
   readonly key: string
   readonly label: string
   readonly ms: number
   readonly color: string
-}
-
-export function timingTrendKey(row: TimingRow): string {
-  return "id" in row ? row.id : `turn:${row.turn}`
-}
-
-export function timingTrendTotal(row: TimingRow): number {
-  return (
-    (row.ttft ?? 0) +
-    (row.split ? row.reasoning + row.text + row.toolArgs + row.genLeftover : row.gen) +
-    row.tool +
-    row.question +
-    row.overhead
-  )
-}
-
-/** Chart scale: user wait is dropped so one long answer gap cannot flatten every bar. */
-export function timingChartTotal(row: TimingRow): number {
-  return Math.max(0, timingTrendTotal(row) - row.question)
 }
 
 export function timingSegmentsOf(
@@ -79,17 +77,17 @@ export function timingTrendLabel(
     : t("timing.turnLabel", { turn: String(row.turn), steps: String(row.steps) })
 }
 
-export interface TimingGroup {
-  readonly turn: number
-  readonly count: number
-  readonly key: string
-}
-
 export interface TimingBaseParams {
   readonly view: PanelView
   readonly stepTiming: readonly StepTimingRow[]
   readonly granularity: "step" | "turn"
   readonly t: (key: string, params?: Record<string, any>) => string
+  /** Host-built turn rows; avoids rebuilding them inside the draw slice. */
+  readonly turnTiming?: readonly TurnTimingRow[]
+  /** Host-built scan; falls back to computing it locally for standalone callers. */
+  readonly summary?: TimingSummary
+  /** The overview ribbon is only drawn in overview mode; skip its polygons otherwise. */
+  readonly ribbon?: boolean
 }
 
 export interface TimingBase {
@@ -99,7 +97,7 @@ export interface TimingBase {
   readonly keyIndex: Map<string, number>
   readonly ribbon: { polygons: Array<{ key: string; points: string; color: string }>; max: number }
   readonly ribbonAxis: string[]
-  readonly groups: TimingGroup[]
+  readonly groups: readonly TimingGroup[]
   readonly wall: number
   readonly granularity: "step" | "turn"
 }
@@ -125,40 +123,14 @@ function colorOfTimingKey(key: string): string {
 export function buildTimingBase(params: TimingBaseParams): TimingBase {
   const { view, granularity, t } = params
   const stepTiming = view === "browser" ? (params.stepTiming.length > 0 ? params.stepTiming.slice() : NO_STEP_TIMING) : NO_STEP_TIMING
-  const turnTiming = buildTurnTiming(stepTiming)
+  const turnTiming =
+    view === "browser" ? (params.turnTiming === undefined ? buildTurnTiming(stepTiming) : params.turnTiming.slice()) : []
   const rows = granularity === "turn" ? turnTiming : stepTiming
   const keyIndex = new Map<string, number>()
   rows.forEach((row, index) => keyIndex.set(timingTrendKey(row), index))
-
-  let hasTtft = false
-  let hasGen = false
-  let hasReasoning = false
-  let hasText = false
-  let hasToolArgs = false
-  let hasTools = false
-  let hasOther = false
-  let max = 1
-  for (const row of rows) {
-    if ((row.ttft ?? 0) > 0) hasTtft = true
-    if (row.split) {
-      if (row.reasoning > 0) hasReasoning = true
-      if (row.text > 0) hasText = true
-      if (row.toolArgs > 0) hasToolArgs = true
-    } else if (row.gen > 0) hasGen = true
-    if (row.tool > 0) hasTools = true
-    if (row.overhead + (row.split ? row.genLeftover : 0) > 0) hasOther = true
-    const total = timingChartTotal(row)
-    if (total > max) max = total
-  }
-  const order = [
-    ...(hasTtft ? ["ttft"] : []),
-    ...(hasGen ? ["gen"] : []),
-    ...(hasReasoning ? ["reasoning"] : []),
-    ...(hasText ? ["text"] : []),
-    ...(hasToolArgs ? ["toolArgs"] : []),
-    ...(hasTools ? ["tools"] : []),
-    ...(hasOther ? ["other"] : []),
-  ]
+  const summary = params.summary ?? timingSummaryOf(rows)
+  const max = summary.max
+  const order = summary.order
   const sampled = new Map<number, Map<string, number>>()
   const valueAt = (index: number, key: string) => {
     let map = sampled.get(index)
@@ -168,10 +140,13 @@ export function buildTimingBase(params: TimingBaseParams): TimingBase {
     }
     return map.get(key) ?? 0
   }
-  const polygons = stackedRibbon(rows.length, order, max, valueAt).map((polygon) => ({
-    ...polygon,
-    color: colorOfTimingKey(polygon.key),
-  }))
+  const polygons =
+    params.ribbon === false
+      ? []
+      : stackedRibbon(rows.length, order, max, valueAt).map((polygon) => ({
+          ...polygon,
+          color: colorOfTimingKey(polygon.key),
+        }))
   const ribbon = { polygons, max }
   const ribbonAxis = [
     span(max),
@@ -180,17 +155,6 @@ export function buildTimingBase(params: TimingBaseParams): TimingBase {
     span(Math.round(max / 4)),
     "0",
   ]
-  const groups: TimingGroup[] = []
-  for (const row of rows) {
-    const last = groups[groups.length - 1]
-    if (last !== undefined && last.turn === row.turn) {
-      groups[groups.length - 1] = { turn: last.turn, count: last.count + 1, key: timingTrendKey(row) }
-      continue
-    }
-    groups.push({ turn: row.turn, count: 1, key: timingTrendKey(row) })
-  }
-  let wall = 0
-  for (const row of rows) wall += row.wall
   return {
     stepTiming,
     turnTiming,
@@ -198,8 +162,8 @@ export function buildTimingBase(params: TimingBaseParams): TimingBase {
     keyIndex,
     ribbon,
     ribbonAxis,
-    groups,
-    wall,
+    groups: summary.groups,
+    wall: summary.wall,
     granularity,
   }
 }

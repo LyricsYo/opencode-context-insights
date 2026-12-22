@@ -61,6 +61,28 @@ describe("buildSessionIndex", () => {
     assert.deepEqual(extras.stepTiming, buildStepTiming(messages))
     assert.deepEqual(timingOfRows(extras.stepTiming ?? []), buildTiming(messages))
   })
+
+  test("keeps final turn numbers when only a trailing suffix of the session is loaded", () => {
+    const messages = [
+      assistant(10, 0, { id: "a3", time: { created: at(3), completed: at(3) + 1000 } }),
+      { id: "u4", type: "user", text: "four", time: { created: at(4) } },
+      assistant(20, 0, { id: "a4", time: { created: at(4) + 10, completed: at(4) + 20 } }),
+    ] as SessionMessageInfo[]
+    const index = buildSessionIndex(messages, [], { timing: true, turnOffset: 3 })
+    assert.equal(index.turnCount, 4)
+    assert.deepEqual(index.steps.map((row) => [row.id, row.turn, row.step]), [
+      ["a3", 3, 1],
+      ["a4", 4, 1],
+    ])
+    assert.deepEqual(index.scan.steps.map((row) => [row.id, row.turn, row.step]), [
+      ["a3", 3, 1],
+      ["a4", 4, 1],
+    ])
+    assert.deepEqual(index.stepTiming?.map((row) => [row.id, row.turn, row.step]), [
+      ["a3", 3, 1],
+      ["a4", 4, 1],
+    ])
+  })
 })
 
 describe("buildTools", () => {

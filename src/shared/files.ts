@@ -27,6 +27,10 @@ export interface FileRow {
   readonly searches: number
   readonly additions: number
   readonly deletions: number
+  /** Host-precomputed sort stats: total ops, changed lines, newest op time. */
+  readonly opsCount: number
+  readonly lines: number
+  readonly latestAt: number
   readonly ops: readonly FileOpRow[]
 }
 
@@ -309,24 +313,39 @@ export function buildFileOps(messages: readonly SessionMessageInfo[]): FileOpRow
 }
 
 export function groupFileOps(ops: readonly FileOpRow[], root?: string): FileRow[] {
-  const files = new Map<string, { reads: number; writes: number; searches: number; additions: number; deletions: number; ops: FileOpRow[] }>()
+  const files = new Map<
+    string,
+    { reads: number; writes: number; searches: number; additions: number; deletions: number; latestAt: number; ops: FileOpRow[] }
+  >()
   for (const op of ops) {
     const key = pathKeyOf(op.path, root)
-    const entry = files.get(key) ?? { reads: 0, writes: 0, searches: 0, additions: 0, deletions: 0, ops: [] }
+    const entry = files.get(key) ?? { reads: 0, writes: 0, searches: 0, additions: 0, deletions: 0, latestAt: 0, ops: [] }
     if (op.kind === "read") entry.reads += 1
     else if (op.kind === "write") entry.writes += 1
     else entry.searches += 1
     entry.additions += op.additions
     entry.deletions += op.deletions
+    entry.latestAt = Math.max(entry.latestAt, op.at)
     entry.ops.push(op)
     files.set(key, entry)
   }
   return [...files.entries()]
-    .map(([path, entry]) => ({ path, ...entry, ops: [...entry.ops].sort((left, right) => right.at - left.at) }))
+    .map(([path, entry]) => ({
+      path,
+      reads: entry.reads,
+      writes: entry.writes,
+      searches: entry.searches,
+      additions: entry.additions,
+      deletions: entry.deletions,
+      opsCount: entry.ops.length,
+      lines: entry.additions + entry.deletions,
+      latestAt: entry.latestAt,
+      ops: [...entry.ops].sort((left, right) => right.at - left.at),
+    }))
     .sort(
       (left, right) =>
         right.writes - left.writes ||
-        right.additions + right.deletions - (left.additions + left.deletions) ||
+        right.lines - left.lines ||
         right.reads - left.reads ||
         left.path.localeCompare(right.path),
     )

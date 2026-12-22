@@ -38,7 +38,7 @@ function eventMessageCount(message: SessionMessageInfo): number {
   return 0
 }
 
-export function buildEvents(messages: readonly SessionMessageInfo[]): EventRow[] {
+export function buildEvents(messages: readonly SessionMessageInfo[], turnOffset = 0): EventRow[] {
   const requests: { index: number; turn: number; step: number; id: string }[] = []
   let turn = 0
   let step = 0
@@ -50,7 +50,7 @@ export function buildEvents(messages: readonly SessionMessageInfo[]): EventRow[]
     }
     if (message.type === "assistant" && message.tokens) {
       step += 1
-      requests.push({ index, turn, step, id: message.id })
+      requests.push({ index, turn: turn + turnOffset, step, id: message.id })
     }
   })
 

@@ -5,10 +5,16 @@ import { CATEGORY_COLOR } from "../colors.ts"
 import { currentContextOf, sessionBaseOf, type SessionBase } from "../derive.ts"
 import { fleetSessionRunning } from "../fleetDerive.ts"
 import { fleetHue, fleetInitials } from "../fleetModel.ts"
-import { nextLimit, nearScrollBottom } from "../paging.ts"
 import { TIMING_COLOR } from "../panelSupport.ts"
 import { Bad, Chip, ChipRow, Dot, Faint, Muted, ScrollList, Section, StackedBar, Stat, Warn, hex, kids, type RenderCtx } from "../render.ts"
 import { ui } from "../host.ts"
+
+function overviewLoadingOf(r: RenderCtx): boolean {
+  if (r.ds.overview !== undefined) return false
+  if (r.ds.overviewPending === true) return true
+  if (r.ds.cache.historyPartial === true) return true
+  return r.ds.analysisPending === true
+}
 
 function summaryBlock(r: RenderCtx, label: string, value: string, hints: string[] = []): any {
   return ui.col(
@@ -67,8 +73,10 @@ function TimingCategoryRow(r: RenderCtx, row: { key: string; label: string; ms: 
 
 function TimingSection(r: RenderCtx, base: SessionBase): any {
   const t = r.env.T
+  if (overviewLoadingOf(r)) {
+    return Section(r, { title: t("timing.title"), key: "timing" }, Muted(r, t("loading")))
+  }
   const timing = base.timing
-  const activeTiming = Math.max(0, timing.wall - timing.question - timing.delegation)
   const rows: Array<{ key: string; label: string; ms: number; color: string; count?: string }> = [
     { key: "ttft", label: t("timing.ttft"), ms: timing.ttft ?? 0, color: TIMING_COLOR.ttft, count: t("timing.callTimes", { n: fmt(timing.ttftSteps) }) },
   ]
@@ -84,7 +92,7 @@ function TimingSection(r: RenderCtx, base: SessionBase): any {
   rows.push(
     { key: "tools", label: t("timing.tools"), ms: timing.tool, color: TIMING_COLOR.tools, count: t("timing.toolTimes", { n: fmt(timing.toolCalls) }) },
     { key: "question", label: t("timing.question"), ms: timing.question, color: TIMING_COLOR.question },
-    { key: "other", label: t("timing.other"), ms: timing.overhead + (timing.split ? timing.genLeftover : 0), color: TIMING_COLOR.other },
+    { key: "other", label: t("timing.other"), ms: timing.other, color: TIMING_COLOR.other },
   )
   const distribution = StackedBar(r, {
     height: 10,
@@ -104,7 +112,7 @@ function TimingSection(r: RenderCtx, base: SessionBase): any {
   const hero = ui.row(
     { w: "full", gap: 6, wrap: true },
     kids(
-      heroBlock(t("timing.activeTitle"), span(activeTiming), [
+      heroBlock(t("timing.activeTitle"), span(timing.active), [
         ...(timing.question > 0 ? [t("timing.questionExcluded", { value: span(timing.question) })] : []),
         ...(timing.delegation > 0 ? [t("timing.delegationExcluded", { value: span(timing.delegation) })] : []),
       ]),
@@ -153,6 +161,9 @@ function TimingSection(r: RenderCtx, base: SessionBase): any {
 
 function StatsSection(r: RenderCtx, base: SessionBase): any {
   const t = r.env.T
+  if (overviewLoadingOf(r)) {
+    return Section(r, { title: t("stats.title"), hint: t("stats.hint"), key: "stats" }, Muted(r, t("loading")))
+  }
   const info = base.info
   const tokens = {
     input: info?.tokens?.input ?? 0,
@@ -187,12 +198,12 @@ function StatsSection(r: RenderCtx, base: SessionBase): any {
     ),
     statsGrid(r, 4, [
       Stat(r, { label: t("stats.turns"), value: String(base.turnCount) }),
-      Stat(r, { label: t("stats.steps"), value: String(base.steps.length) }),
+      Stat(r, { label: t("stats.steps"), value: String(base.stepCount) }),
       Stat(r, { label: t("stats.modelReplies"), value: String(modelReplies), hint: t("stats.modelRepliesHint") }),
       Stat(r, { label: t("stats.skills"), value: String(base.eventCounts.skill ?? 0) }),
     ]),
     statsGrid(r, 4, [
-      Stat(r, { label: t("stats.toolCalls"), value: String(base.tools.reduce((sum, tool) => sum + tool.calls, 0)) }),
+      Stat(r, { label: t("stats.toolCalls"), value: String(base.toolCallCount) }),
       Stat(r, { label: t("stats.commands"), value: String(base.commandCount) }),
       Stat(r, { label: t("stats.filesLabel"), value: `${base.fileCounts.read} / ${base.fileCounts.write} / ${base.fileCounts.search}`, hint: t("stats.filesHint") }),
       Stat(r, { label: t("stats.eventsLabel"), value: String(base.eventTotal) }),
@@ -213,6 +224,9 @@ function StatsSection(r: RenderCtx, base: SessionBase): any {
 
 function TokenSection(r: RenderCtx, base: SessionBase): any {
   const t = r.env.T
+  if (overviewLoadingOf(r)) {
+    return Section(r, { title: t("tokens.title"), key: "tokens" }, Muted(r, t("loading")))
+  }
   const stats = base.tokenStats
   const hint = stats?.cacheHit === undefined ? undefined : t("stats.cacheHitValue", { value: stats.cacheHit.toFixed(2) })
   const categories = stats === undefined ? [] : CATEGORY_ORDER.filter((category) => (stats.byCategory[category] ?? 0) > 0)
@@ -241,6 +255,9 @@ function TokenSection(r: RenderCtx, base: SessionBase): any {
 
 function CurrentSection(r: RenderCtx, base: SessionBase): any {
   const t = r.env.T
+  if (overviewLoadingOf(r)) {
+    return Section(r, { title: t("current.title"), key: "current" }, Muted(r, t("loading")))
+  }
   const cur = currentContextOf(r.env, r.ds, base)
   const contentWidth = Math.max(200, r.width - 54)
   const header = ui.row(
@@ -361,81 +378,89 @@ function ChildrenSection(r: RenderCtx, base: SessionBase): any {
   if (children.length === 0) {
     return Section(r, { title: t("children.title"), hint, key: "children" }, Muted(r, t("children.empty")))
   }
-  const shown = children.slice(0, r.ui.childrenLimit)
   const fleetNodes = new Map((r.env.state.fleetModel?.forest.nodes ?? []).map((node) => [node.id, node]))
-  const list = ScrollList(
-    r,
-    {
-      key: "children-list",
-      maxH: 420,
-      onScroll: (event: any) => {
-        if (!nearScrollBottom(event)) return
-        const next = nextLimit(r.ui.childrenLimit, children.length)
-        if (next !== r.ui.childrenLimit) r.env.setUiField(r.ui, "childrenLimit", next)
+  const renderChild = (index: number): any => {
+    const child: ChildRow | undefined = children[index]
+    if (child === undefined) return loadingChildRow(r, index)
+    const node = fleetNodes.get(child.id)
+    const hue = node !== undefined ? fleetHue(node) : familyHue(index)
+    const host = r.env.services.Sessions.Get(child.id)
+    const running = fleetSessionRunning(r.env, child.id, r.env.state.datasets.get(child.id)?.info ?? host)
+    const tone = running ? "#22a06b" : "#7f8c8d"
+    const jump = () => {
+      r.ui.fleetPinned = child.id
+      r.ui.fleetFocus = child.id
+      r.env.setView(r.sessionId, "fleet")
+    }
+    return ui.row(
+      {
+        key: child.id,
+        w: "full",
+        gap: 8,
+        align: "center",
+        pad: 3,
+        px: 4,
+        radius: 4,
+        role: "button",
+        label: child.title,
+        focusable: true,
+        cursor: "pointer",
+        hover: hex(r, r.palette.fill7),
+        help: t("children.jump"),
+        onPress: r.view.Handler(jump),
+        hoverTransition: r.reducedMotion ? "instant" : 0.12,
       },
-    },
-    ...shown.map((child: ChildRow, index: number) => {
-      const node = fleetNodes.get(child.id)
-      const hue = node !== undefined ? fleetHue(node) : familyHue(index)
-      const host = r.env.services.Sessions.Get(child.id)
-      const running = fleetSessionRunning(r.env, child.id, r.env.state.datasets.get(child.id)?.info ?? host)
-      const tone = running ? "#22a06b" : "#7f8c8d"
-      const jump = () => {
-        r.ui.fleetPinned = child.id
-        r.ui.fleetFocus = child.id
-        r.env.setView(r.sessionId, "fleet")
-      }
-      return ui.row(
-        {
-          key: child.id,
-          w: "full",
-          gap: 8,
-          align: "center",
-          pad: 3,
-          px: 4,
-          radius: 4,
-          role: "button",
-          label: child.title,
-          focusable: true,
-          cursor: "pointer",
-          hover: hex(r, r.palette.fill7),
-          help: t("children.jump"),
-          onPress: r.view.Handler(jump),
-          hoverTransition: r.reducedMotion ? "instant" : 0.12,
-        },
-        kids(
-          avatarNode(r, child.title, hue),
-          ui.col(
-            { grow: 1, minW: 0, gap: 1 },
-            kids(
-              ui.row(
-                { gap: 5, align: "center", minW: 0 },
-                kids(
-                  Dot(r, tone, 6),
-                  ui.text(child.title, { size: 11, weight: "semibold", color: r.palette.textBase, truncate: true, grow: 1, minW: 0 }),
-                ),
+      kids(
+        avatarNode(r, child.title, hue),
+        ui.col(
+          { grow: 1, minW: 0, gap: 1 },
+          kids(
+            ui.row(
+              { gap: 5, align: "center", minW: 0 },
+              kids(
+                Dot(r, tone, 6),
+                ui.text(child.title, { size: 11, weight: "semibold", color: r.palette.textBase, truncate: true, grow: 1, minW: 0 }),
               ),
-              ui.text(`${child.agent ?? "agent"} · $${child.cost.toFixed(3)}`, {
-                size: 10,
-                color: r.palette.textBase,
-                opacity: 0.5,
-                truncate: true,
-              }),
             ),
+            ui.text(`${child.agent ?? "agent"} · $${child.cost.toFixed(3)}`, {
+              size: 10,
+              color: r.palette.textBase,
+              opacity: 0.5,
+              truncate: true,
+            }),
           ),
-          ui.text(`${fmt(child.prompt)} in / ${fmt(child.output)} out`, {
-            size: 10,
-            color: r.palette.textBase,
-            opacity: 0.45,
-            tabular: true,
-            noWrap: true,
-            shrink: false,
-          }),
         ),
-      )
-    }),
-  )
+        ui.text(`${fmt(child.prompt)} in / ${fmt(child.output)} out`, {
+          size: 10,
+          color: r.palette.textBase,
+          opacity: 0.45,
+          tabular: true,
+          noWrap: true,
+          shrink: false,
+        }),
+      ),
+    )
+  }
+  const list = ScrollList(r, {
+    key: "children-list",
+    stateKey: "children-list",
+    maxH: 420,
+    height: Math.min(420, Math.max(32, children.length * 32 + Math.max(0, children.length - 1) * 2)),
+    gap: 2,
+    count: children.length,
+    rowHeight: 32,
+    overflow: false,
+    version: `${base.key}|${children.length}|${r.palette.key}|${r.env.services.I18n?.Locale?.().id ?? ""}|${r.reducedMotion ? 1 : 0}`,
+    rowKey: (index) => children[index]?.id ?? `child:${index}`,
+    renderRow: renderChild,
+  })
   return Section(r, { title: t("children.title"), hint, key: "children" }, ui.col({ w: "full" }, [list]))
+}
+
+function loadingChildRow(r: RenderCtx, index: number): any {
+  return ui.row({ key: `child-loading:${index}`, w: "full", h: 32, px: 4, align: "center", opacity: 0.55 }, [
+    Faint(r, r.env.T("loading"), { size: 11, noWrap: true }),
+  ])
 }
 
 export function renderOverview(r: RenderCtx): any {

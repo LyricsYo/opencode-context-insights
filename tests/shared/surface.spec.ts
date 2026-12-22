@@ -121,4 +121,29 @@ describe("buildSurface", () => {
     assert.equal(tool?.files?.[0].name, "x.pdf")
     assert.equal(tool?.files?.[0].mime, "application/pdf")
   })
+
+  test("applies a turn offset to trailing partial rows", () => {
+    const entries = buildSurface(
+      [
+        {
+          id: "a3",
+          type: "assistant",
+          agent: "build",
+          model: { id: "m", providerID: "p" },
+          time: { created: at(1) },
+          content: [{ type: "text", text: "tail" }],
+        },
+        { id: "u4", type: "user", text: "four", time: { created: at(2) } },
+      ] as SessionMessageInfo[],
+      undefined,
+      true,
+      true,
+      undefined,
+      3,
+    )
+    assert.deepEqual(entries.map((entry) => [entry.kind, entry.turn]), [
+      ["reply", 3],
+      ["user", 4],
+    ])
+  })
 })

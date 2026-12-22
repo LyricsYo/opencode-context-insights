@@ -3,23 +3,35 @@ import { describe, test } from "vitest"
 import {
   browserDetailOf,
   browserDetailStatusOf,
+  commandListRowOf,
   commandOutputOf,
   ensureBrowser,
   ensureBrowserDetails,
+  ensureBrowserWarm,
   ensureChildren,
+  ensureCommandList,
   ensureCommandOutput,
+  ensureFileList,
+  ensureFileOps,
   ensureFleet,
   ensureFleetDetail,
+  ensureFleetMessagePages,
   ensureFleetModel,
   ensureHeaders,
   ensureSession,
+  ensureSnapshot,
   ensureStepBrief,
   ensureToolScan,
   fetchAllMessages,
   fetchTail,
+  fileListRowOf,
+  fileOpsViewOf,
+  fleetMessagePagesViewOf,
+  fleetMessageRowOf,
   handleServerEvent,
   probeHost,
   reloadChildren,
+  requestAnalysis,
   requestHeader,
   refreshSession,
   retryAnalysis,
@@ -27,13 +39,16 @@ import {
   retryBrowserDetail,
   retryCommandOutput,
   retryFleetDetail,
+  retryListScans,
   retryFleetModel,
   retryHeader,
   retryStepBrief,
   retryToolScan,
   stepBriefStatusOf,
+  stepBriefVersionOf,
 } from "../../src/gui/data.ts"
-import { createState, datasetOf, memoryOf, type FleetModelRequest, type Runtime } from "../../src/gui/state.ts"
+import { MESSAGE_PAGE } from "../../src/gui/paging.ts"
+import { bumpRevs, createState, datasetOf, memoryOf, type FleetModelRequest, type Runtime } from "../../src/gui/state.ts"
 import { HOST_CONTRACT } from "../../src/shared/host.ts"
 import { RPC_METHODS } from "../../src/shared/rpcContract.ts"
 import { headerSummary, at } from "../shared/fixtures.ts"
@@ -41,6 +56,10 @@ import { headerSummary, at } from "../shared/fixtures.ts"
 const sleep = (ms = 0) => new Promise((resolve) => setTimeout(resolve, ms))
 const tick = async () => {
   for (let i = 0; i < 12; i++) await sleep(0)
+}
+const waitFor = async (check: () => boolean) => {
+  for (let attempt = 0; attempt < 300 && !check(); attempt++) await sleep(5)
+  assert.equal(check(), true)
 }
 
 interface FakeHostSession {
@@ -53,7 +72,7 @@ const emptyEventCounts = { inject: 0, skill: 0, compaction: 0, model: 0, agent: 
 const emptyTiming = {
   gen: 0, reasoning: 0, text: 0, toolArgs: 0, split: false, genLeftover: 0,
   reasoningBlocks: 0, textBlocks: 0, toolArgBlocks: 0, tool: 0, toolCalls: 0,
-  question: 0, delegation: 0, overhead: 0, wall: 0, ttftSteps: 0, steps: 0,
+  question: 0, delegation: 0, overhead: 0, wall: 0, active: 0, other: 0, ttftSteps: 0, steps: 0,
   output: 0, decoded: 0, rate: 0,
 }
 
@@ -97,7 +116,7 @@ interface FakeOptions {
 function fakeRuntime(options: FakeOptions = {}) {
   const state = createState()
   state.fleetNow = 0
-  const calls: Array<{ kind: string; method: string; path: string; body?: any; input?: any; directory?: string }> = []
+  const calls: Array<{ kind: string; method: string; path: string; body?: any; input?: any; directory?: string; server?: string }> = []
   let fireCount = 0
   const sessions = new Map<string, any>()
   const messages = new Map<string, any[]>()
@@ -124,8 +143,8 @@ function fakeRuntime(options: FakeOptions = {}) {
     }
   }
   const Server = {
-    async RequestAsync(method: string, path: string, body?: any) {
-      calls.push({ kind: "rest", method, path, body })
+    async RequestAsync(method: string, path: string, body?: any, requestOptions?: any) {
+      calls.push({ kind: "rest", method, path, body, server: requestOptions?.server })
       if (options.fail?.(method, path)) return { ok: false, status: 500, error: "boom", text: "", json: undefined }
       if (options.pages?.(path) !== undefined) {
         const page = options.pages(path)
@@ -136,6 +155,10 @@ function fakeRuntime(options: FakeOptions = {}) {
       if (path.includes("/message")) {
         const id = decodeURIComponent(path.split("/")[3])
         const list = messages.get(id) ?? []
+        if (path.includes("type=user")) {
+          const users = list.filter((message) => message?.type === "user")
+          return { ok: true, status: 200, json: { data: users.slice().reverse(), cursor: {} }, text: "" }
+        }
         if (path.includes("order=desc")) return { ok: true, status: 200, json: { data: list.slice(-200).reverse() }, text: "" }
         if (path.includes("cursor=")) return { ok: true, status: 200, json: { data: [], cursor: {} }, text: "" }
         return { ok: true, status: 200, json: { data: list, cursor: {} }, text: "" }
@@ -150,7 +173,7 @@ function fakeRuntime(options: FakeOptions = {}) {
       return { ok: true, status: 200, json: {}, text: "" }
     },
     async RpcAsync(rpcId: string, method: string, input: any, rpcOptions?: any) {
-      calls.push({ kind: "rpc", method, path: rpcId, input, directory: rpcOptions?.directory })
+      calls.push({ kind: "rpc", method, path: rpcId, input, directory: rpcOptions?.directory, server: rpcOptions?.server })
       if (options.fail?.(method, "rpc")) return { ok: false, status: 500, error: "rpc boom", text: "" }
       const custom = options.rpc?.(method, input)
       if (custom !== undefined) return { ok: true, status: 200, json: { output: custom }, text: "" }
@@ -177,12 +200,15 @@ function fakeRuntime(options: FakeOptions = {}) {
       if (method === "ingest") {
         const session = hostOf(input.sessionID)
         const reset = input.mode === "reset"
+        const prepend = input.mode === "prepend"
         if (reset) {
           session.messages = []
           session.index.clear()
           session.revision += 1
         }
         let changed = reset
+        const fresh: any[] = []
+        const freshIds = new Set<string>()
         for (const raw of Array.isArray(input.messages) ? input.messages : []) {
           if (raw === null || typeof raw !== "object" || typeof raw.id !== "string") continue
           const existing = session.index.get(raw.id)
@@ -192,9 +218,20 @@ function fakeRuntime(options: FakeOptions = {}) {
             changed = true
             continue
           }
-          session.index.set(raw.id, session.messages.length)
-          session.messages.push(raw)
+          if (prepend) {
+            if (freshIds.has(raw.id)) continue
+            freshIds.add(raw.id)
+            fresh.push(raw)
+          } else {
+            session.index.set(raw.id, session.messages.length)
+            session.messages.push(raw)
+          }
           changed = true
+        }
+        if (fresh.length > 0) {
+          session.messages = fresh.concat(session.messages)
+          session.index.clear()
+          for (let index = 0; index < session.messages.length; index++) session.index.set(session.messages[index].id, index)
         }
         if (!reset && changed) session.revision += 1
         return out({ count: session.messages.length, revision: session.revision })
@@ -257,8 +294,8 @@ describe("session loading", () => {
   test("streams history pages into the host, then loads compact analysis and metadata", async () => {
     const fake = fakeRuntime({
       pages: (path) => {
-        if (path.includes("order=asc")) return { data: [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }], cursor: { next: "next-page" } }
-        if (path.includes("cursor=next-page")) return { data: [{ id: "a1", type: "assistant", content: [], time: { created: 2 } }], cursor: {} }
+        if (path.includes("order=desc")) return { data: [{ id: "a1", type: "assistant", content: [], time: { created: 2 } }], cursor: { next: "next-page" } }
+        if (path.includes("cursor=next-page")) return { data: [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }], cursor: {} }
         return undefined
       },
     })
@@ -282,13 +319,357 @@ describe("session loading", () => {
     assert.equal(fake.host.get("ses_a")?.messages.length, 2)
     assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "prices"))
     assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "reset"))
-    assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "append"))
+    assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "prepend"))
+    assert.ok(fake.calls.some((call) => call.kind === "rest" && call.path.includes("/message?limit=50&order=desc")))
     assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "analyze"))
+    assert.equal(ds.cache.trendBase, undefined, "Overview keeps only compact analysis and does not prewarm Details models")
+    assert.equal(ds.cache.timingBase, undefined)
+    memoryOf("ses_a").ui.view = "browser"
+    ensureBrowserWarm(fake.rt, ds)
+    assert.equal(ds.cache.detailsWarm, true)
+    await tick()
+    assert.equal(ds.cache.detailsWarm, false)
+    assert.ok(ds.cache.trendBase !== undefined, "Details prewarms the trend model off the draw slice")
+    assert.ok(ds.cache.timingBase !== undefined, "Details prewarms the timing model off the draw slice")
     // Second ensure does not start another history load or analysis.
     const before = fake.calls.length
     ensureSession(fake.rt, "ses_a", "local", "D:/repo")
     await tick()
     assert.equal(fake.calls.length, before)
+  })
+
+  test("loads Overview from the host SQLite fast path without REST history", async () => {
+    const messages = [
+      { id: "u1", type: "user", text: "hi", time: { created: 1 } },
+      { id: "a1", type: "assistant", content: [], time: { created: 2, completed: 1002 } },
+    ]
+    let overviewCalls = 0
+    const fake = fakeRuntime({
+      rpc: (method) => {
+        if (method !== "overview") return undefined
+        overviewCalls += 1
+        const host = fake.host.get("ses_fast")!
+        const full = analysisPayload(host, 1)
+        return {
+          available: true,
+          count: 2,
+          revision: 1,
+          tailIds: ["u1", "a1"],
+          payload: {
+            ...full,
+            messageIds: [],
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            events: [],
+            compactions: [],
+            tokenTurns: [],
+            turnTiming: [],
+            stepCount: 5,
+            latestDoneId: "a1",
+            latestStep: {
+              id: "a1",
+              at: 2,
+              turn: 1,
+              step: 1,
+              prompt: 100,
+              output: 10,
+              reasoning: 0,
+              cacheRead: 0,
+              cacheWrite: 0,
+              cost: 0.01,
+              duration: 1000,
+              agent: "build",
+              afterCompaction: false,
+            },
+          },
+        }
+      },
+    })
+    fake.host.set("ses_fast", { messages, revision: 1, index: new Map([["u1", 0], ["a1", 1]]) })
+    ensureSession(fake.rt, "ses_fast", "local", "D:/repo")
+    const ds = fake.state.datasets.get("ses_fast")!
+    await tick()
+    assert.equal(ds.loaded, true)
+    assert.equal(ds.overviewPending, false)
+    assert.equal(ds.analysis, undefined)
+    assert.equal(ds.overview?.stepCount, 5)
+    assert.equal(ds.overview?.revision, 1)
+    assert.ok(overviewCalls >= 1)
+    assert.equal(fake.calls.filter((call) => call.kind === "rest" && call.path.includes("/message")).length, 0)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && (call.method === "ingest" || call.method === "analyze")).length, 0)
+    const { sessionBaseOf } = await import("../../src/gui/derive.ts")
+    const base = sessionBaseOf(fake.rt, ds, "overview")
+    assert.equal(base.stepCount, 5)
+    assert.equal(base.latestDone?.id, "a1")
+
+    // Live overview refreshes stay on the compact RPC while Details is not open.
+    const callsBefore = overviewCalls
+    ds.cache.overviewStamp = undefined
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.ok(overviewCalls > callsBefore)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze").length, 0)
+
+    // Opening Details requests the full chunked analysis from the already loaded host session.
+    memoryOf("ses_fast").ui.view = "browser"
+    ensureSession(fake.rt, "ses_fast", "local", "D:/repo")
+    await tick()
+    assert.equal((ds.analysis as any)?.revision, 1)
+    assert.equal((ds.overview as any)?.steps.length, 0, "the stored overview payload remains compact")
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze").length, 1)
+  })
+
+  test("hydrates Details from the host transcript before falling back to REST", async () => {
+    const messages = [
+      { id: "u1", type: "user", text: "hi", time: { created: 1 } },
+      { id: "a1", type: "assistant", content: [], time: { created: 2 } },
+    ]
+    const fake = fakeRuntime({
+      rpc: (method) => {
+        if (method !== "hydrate") return undefined
+        return { available: true, count: 2, revision: 1, tailIds: ["u1", "a1"] }
+      },
+    })
+    fake.host.set("ses_hydrate", { messages, revision: 1, index: new Map([["u1", 0], ["a1", 1]]) })
+    memoryOf("ses_hydrate").ui.view = "browser"
+    ensureSession(fake.rt, "ses_hydrate", "local", "D:/repo")
+    const ds = fake.state.datasets.get("ses_hydrate")!
+    await tick()
+    assert.equal(ds.loaded, true)
+    assert.equal(ds.revision, 1)
+    assert.equal(ds.analysis?.messageCount, 2)
+    assert.equal(fake.calls.filter((call) => call.kind === "rest" && call.path.includes("/message")).length, 0)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "ingest").length, 0)
+    assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "hydrate"))
+  })
+
+  test("shows a partial analysis while older history pages are still loading", async () => {
+    const page = (id: string, created: number) => ({ id, type: "assistant", content: [], time: { created } })
+    const fake = fakeRuntime({
+      pages: (path) => {
+        if (path.includes("order=desc")) return { data: [page("m4", 4), page("m3", 3)], cursor: { next: "older-1" } }
+        if (path.includes("cursor=older-1")) return { data: [page("m2", 2), page("m1", 1)], cursor: {} }
+        return undefined
+      },
+    })
+    let releaseOlder: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      releaseOlder = resolve
+    })
+    const original = fake.rt.services.Server.RequestAsync
+    fake.rt.services.Server.RequestAsync = async (method: string, path: string, body?: any, options?: any) => {
+      if (path.includes("cursor=older-1")) await gate
+      return original(method, path, body, options)
+    }
+    memoryOf("ses_progress").ui.view = "browser"
+    ensureSession(fake.rt, "ses_progress", "local", "D:/repo")
+    const ds = fake.state.datasets.get("ses_progress")!
+    const waitFor = async (check: () => boolean) => {
+      for (let attempt = 0; attempt < 200 && !check(); attempt++) await sleep(5)
+      assert.equal(check(), true)
+    }
+    await waitFor(() => ds.analysis !== undefined)
+    assert.equal(ds.loadingHistory, true)
+    assert.equal(ds.loaded, false)
+    assert.equal(ds.cache.historyPartial, true)
+    assert.equal(ds.analysis?.messageCount, 2, "the newest page is analyzed before older pages arrive")
+    assert.deepEqual(ds.analysis?.messageIds, ["m3", "m4"])
+    releaseOlder!()
+    await waitFor(() => ds.loadingHistory === false && ds.loaded === true && ds.analysis?.messageCount === 4)
+    assert.equal(ds.cache.historyPartial, false)
+    assert.equal(ds.analysisFailed, false)
+    assert.deepEqual(ds.analysis?.messageIds, ["m1", "m2", "m3", "m4"])
+    assert.deepEqual(fake.host.get("ses_progress")?.messages.map((item: any) => item.id), ["m1", "m2", "m3", "m4"])
+  })
+
+  test("passes the user-message count to ingest so partial turn numbers stay anchored", async () => {
+    const fake = fakeRuntime()
+    fake.messages.set("ses_turns", [
+      { id: "u1", type: "user", text: "one", time: { created: 1 } },
+      { id: "a1", type: "assistant", content: [], time: { created: 2 } },
+      { id: "u2", type: "user", text: "two", time: { created: 3 } },
+      { id: "a2", type: "assistant", content: [], time: { created: 4 } },
+    ])
+    memoryOf("ses_turns").ui.view = "browser"
+    ensureSession(fake.rt, "ses_turns", "local", "D:/repo")
+    const ds = fake.state.datasets.get("ses_turns")!
+    for (let attempt = 0; attempt < 200 && !(ds.loaded && ds.cache.historyPartial === false); attempt++) await sleep(5)
+    assert.equal(ds.analysis?.messageCount, 4)
+    const reset = fake.calls.find(
+      (call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "reset" && call.input.sessionID === "ses_turns",
+    )
+    assert.equal(reset?.input.turnTotal, 2)
+    assert.ok(fake.calls.some((call) => call.kind === "rest" && call.path.includes("type=user")))
+    assert.equal(ds.cache.historyPartial, false)
+  })
+
+  test("loads a partial tool scan while history is still streaming", async () => {
+    const page = (id: string, created: number) => ({ id, type: "user", text: id, time: { created } })
+    const fake = fakeRuntime({
+      pages: (path) => {
+        if (path.includes("type=user")) return { data: [page("m4", 4), page("m3", 3)], cursor: {} }
+        if (path.includes("order=desc")) return { data: [page("m4", 4), page("m3", 3)], cursor: { next: "older-1" } }
+        if (path.includes("cursor=older-1")) return { data: [page("m2", 2), page("m1", 1)], cursor: {} }
+        return undefined
+      },
+    })
+    let releaseOlder: (() => void) | undefined
+    const gate = new Promise<void>((resolve) => {
+      releaseOlder = resolve
+    })
+    const original = fake.rt.services.Server.RequestAsync
+    fake.rt.services.Server.RequestAsync = async (method: string, path: string, body?: any, options?: any) => {
+      if (path.includes("cursor=older-1")) await gate
+      return original(method, path, body, options)
+    }
+    const ds = datasetOf(fake.state, "ses_partial_scan", "local", "D:/repo")
+    ds.cache.toolScanRequested = true
+    memoryOf("ses_partial_scan").ui.view = "browser"
+    ensureSession(fake.rt, "ses_partial_scan", "local", "D:/repo")
+    await waitFor(() => {
+      const calls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan")
+      return calls.length > 0 && calls[0].input.recent === 200 && ds.analysis !== undefined && ds.toolScan !== undefined && ds.toolScanPending !== true
+    })
+    assert.equal(ds.loadingHistory, true)
+    assert.equal(ds.loaded, false)
+    assert.equal(ds.toolScanFailed, false)
+    assert.equal(ds.toolScan?.revision, ds.revision)
+    assert.equal(ds.cache.toolScanPartial, true)
+    releaseOlder!()
+    await waitFor(() => ds.loadingHistory === false && ds.loaded === true && ds.analysis?.messageCount === 4 && ds.analysisPending !== true)
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => {
+      const calls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan")
+      return calls.some((call) => call.input.recent === undefined && ds.cache.toolScanPartial === false && ds.toolScanPending !== true)
+    })
+    assert.equal(ds.toolScan?.revision, ds.revision)
+    assert.equal(ds.toolScanFailed, false)
+  })
+
+  test("refreshes a partial scan on the same revision once history finishes", async () => {
+    const fake = fakeRuntime()
+    fake.host.set("ses_partial_same", { messages: [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }], revision: 1, index: new Map([["u1", 0]]) })
+    const ds = datasetOf(fake.state, "ses_partial_same", "local", "D:/repo")
+    ds.revision = 1
+    ds.loadingHistory = true
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => ds.toolScan !== undefined && ds.toolScanPending === false)
+    assert.equal(ds.cache.toolScanPartial, true)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan").length, 1)
+    ds.loadingHistory = false
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => ds.cache.toolScanPartial === false && ds.toolScanPending === false)
+    const calls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan")
+    assert.equal(calls.length, 2)
+    assert.equal(calls[1].input.recent, undefined)
+  })
+
+  test("keeps a ready step brief visible while refreshing it for a newer analysis", async () => {
+    let calls = 0
+    let payload: any = {
+      inputs: [],
+      response: [{ id: "a2", kind: "reply", preview: "first", text: "first", name: "Reply", tokens: 1, messageID: "a2" }],
+    }
+    const fake = fakeRuntime({
+      rpc: (method) => {
+        if (method !== "brief") return undefined
+        calls += 1
+        return { brief: payload }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_brief_swr", "local", "D:/repo")
+    ds.revision = 1
+    ds.analysisVersion = 1
+    assert.equal(ensureStepBrief(fake.rt, ds, "a2"), undefined)
+    assert.equal(stepBriefStatusOf(ds, "a2"), "pending")
+    await tick()
+    const first = ensureStepBrief(fake.rt, ds, "a2")
+    assert.equal(first?.response[0].preview, "first")
+    assert.equal(stepBriefStatusOf(ds, "a2"), "ready")
+    assert.equal(stepBriefVersionOf(ds, "a2"), 1)
+    const firesAtReady = fake.fireCount
+    const callsAtReady = calls
+    // Transcript ingests while history streams do not invalidate the displayed analysis snapshot.
+    ds.revision = 2
+    assert.equal(ensureStepBrief(fake.rt, ds, "a2"), first)
+    assert.equal(stepBriefStatusOf(ds, "a2"), "ready")
+    await tick()
+    assert.equal(calls, callsAtReady)
+    // A newer analysis refreshes in the background and keeps the same rendered content on equal payloads.
+    ds.analysisVersion = 2
+    assert.equal(ensureStepBrief(fake.rt, ds, "a2"), first)
+    assert.equal(stepBriefStatusOf(ds, "a2"), "ready")
+    await tick()
+    assert.equal(calls, callsAtReady + 1)
+    assert.equal(stepBriefVersionOf(ds, "a2"), 1)
+    assert.equal(fake.fireCount, firesAtReady)
+    // Changed content advances the version and fires once.
+    payload = {
+      inputs: [],
+      response: [{ id: "a2", kind: "reply", preview: "changed", text: "changed", name: "Reply", tokens: 1, messageID: "a2" }],
+    }
+    ds.analysisVersion = 3
+    assert.equal(ensureStepBrief(fake.rt, ds, "a2")?.response[0].preview, "first")
+    await tick()
+    assert.equal(ensureStepBrief(fake.rt, ds, "a2")?.response[0].preview, "changed")
+    assert.equal(stepBriefVersionOf(ds, "a2"), 2)
+    assert.ok(fake.fireCount > firesAtReady)
+  })
+
+  test("pauses history ingest while a chunked partial analysis is in flight", async () => {
+    const page = (id: string, created: number) => ({ id, type: "assistant", content: [], time: { created } })
+    let olderStartedWithAnalysis = false
+    const fake = fakeRuntime({
+      pages: (path) => {
+        if (path.includes("order=desc")) return { data: [page("m4", 4), page("m3", 3)], cursor: { next: "older-1" } }
+        if (path.includes("cursor=older-1")) {
+          const ds = fake.state.datasets.get("ses_order")
+          if (ds?.analysis !== undefined) olderStartedWithAnalysis = true
+          return { data: [page("m2", 2), page("m1", 1)], cursor: {} }
+        }
+        return undefined
+      },
+    })
+    const original = fake.rt.services.Server.RpcAsync
+    fake.rt.services.Server.RpcAsync = async (id: string, method: string, input: any, options: any) => {
+      if (method !== "analyze") return original(id, method, input, options)
+      const host = fake.host.get(input.sessionID)!
+      const revision = host.revision
+      const key = `key-${revision}`
+      if (input.part === "core") {
+        return {
+          ok: true,
+          status: 200,
+          text: "",
+          json: {
+            output: {
+              ...analysisPayload(host, 1),
+              steps: [],
+              tokenSteps: [],
+              stepTiming: [],
+              chunked: true,
+              key,
+            },
+          },
+        }
+      }
+      if (input.key !== key) {
+        return { ok: true, status: 200, text: "", json: { output: { chunked: true, stale: true, key, revision } } }
+      }
+      return {
+        ok: true,
+        status: 200,
+        text: "",
+        json: { output: { chunked: true, key, revision, part: input.part, offset: 0, rowCount: 0, rows: [] } },
+      }
+    }
+    memoryOf("ses_order").ui.view = "browser"
+    ensureSession(fake.rt, "ses_order", "local", "D:/repo")
+    const ds = fake.state.datasets.get("ses_order")!
+    for (let attempt = 0; attempt < 200 && !(ds.loaded && ds.analysis?.messageCount === 4); attempt++) await sleep(5)
+    assert.equal(olderStartedWithAnalysis, true, "the older page waits until the partial analysis has committed")
+    assert.deepEqual(ds.analysis?.messageIds, ["m1", "m2", "m3", "m4"])
   })
 
   test("keeps partial data when a page fails and reports load errors", async () => {
@@ -322,6 +703,284 @@ describe("session loading", () => {
     assert.ok(fake.calls.some((call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "upsert"))
   })
 
+  test("pages live tail back until it overlaps a known message", async () => {
+    const tailPaths: string[] = []
+    const message = (id: string) => ({ id, type: "assistant", content: [], time: { created: 1 } })
+    const fake = fakeRuntime({
+      pages: (path) => {
+        if (!path.includes("/message")) return undefined
+        if (!path.includes("limit=20")) return undefined
+        if (tailPaths[tailPaths.length - 1] !== path) tailPaths.push(path)
+        if (path.includes("limit=20&order=desc")) {
+          return { data: [message("m4"), message("m3")], cursor: { next: "older-1" } }
+        }
+        if (path.includes("cursor=older-1")) {
+          return { data: [message("m2"), message("m1")], cursor: { next: "older-2" } }
+        }
+        return undefined
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_tail", "local", "D:/repo")
+    fake.messages.set("ses_tail", [message("m1"), message("m2")])
+    assert.equal(await fetchAllMessages(fake.rt, ds), true)
+    assert.equal(await fetchTail(fake.rt, ds), true)
+    assert.equal(tailPaths.length, 2)
+    assert.ok(tailPaths[0].includes("/message?limit=20&order=desc"))
+    assert.ok(tailPaths[1].includes("cursor=older-1") && tailPaths[1].includes("limit=20"))
+    assert.equal(ds.messageCount, 4)
+    const upsert = fake.calls.filter((call) => call.kind === "rpc" && call.method === "ingest" && call.input.mode === "upsert")
+    const last = upsert[upsert.length - 1]
+    assert.deepEqual(
+      last.input.messages.map((item: any) => item.id),
+      ["m1", "m2", "m3", "m4"],
+    )
+  })
+
+  test("reassembles chunked analyze responses and retries a stale snapshot", async () => {
+    const parts = {
+      steps: [{ id: "s1" }, { id: "s2" }, { id: "s3" }],
+      tokenSteps: [{ id: "t1" }, { id: "t2" }],
+      stepTiming: [{ id: "tm1" }],
+    }
+    const base = analysisPayload({ messages: [], revision: 1, index: new Map() } as any, 1)
+    let phase = 0
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method !== "analyze") return undefined
+        if (input.part === "core") {
+          return {
+            ...base,
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            chunked: true,
+            key: phase === 0 ? "analysis-old" : "analysis-new",
+          }
+        }
+        if (input.part === "steps" && (input.offset ?? 0) === 0 && phase === 0) {
+          phase = 1
+          return { chunked: true, stale: true, key: "analysis-new", revision: 1 }
+        }
+        const part = input.part as keyof typeof parts
+        if (parts[part] === undefined) return { ...base }
+        const offset = typeof input.offset === "number" ? input.offset : 0
+        const rows = parts[part].slice(offset, offset + 2)
+        return {
+          chunked: true,
+          key: input.key,
+          revision: 1,
+          part: input.part,
+          offset,
+          rowCount: parts[part].length,
+          rows,
+        }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_chunked", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(phase, 1)
+    assert.equal(ds.analysisFailed, false)
+    assert.deepEqual(ds.analysis?.steps, parts.steps)
+    assert.deepEqual(ds.analysis?.tokenSteps, parts.tokenSteps)
+    assert.deepEqual(ds.analysis?.stepTiming, parts.stepTiming)
+    assert.equal(ds.analysis?.messageCount, base.messageCount)
+    assert.equal((ds.analysis as any)?.chunked, undefined)
+    assert.equal((ds.analysis as any)?.key, undefined)
+    const analyzeCalls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze")
+    const cores = analyzeCalls.filter((call) => call.input.part === "core")
+    assert.equal(cores.length, 2)
+    assert.deepEqual(cores[0].input.children, [])
+    const retriedSteps = analyzeCalls.filter((call) => call.input.part === "steps" && call.input.key === "analysis-new")
+    assert.deepEqual(
+      retriedSteps.map((call) => call.input.offset),
+      [0, 2],
+    )
+  })
+
+  test("reassembles chunked tool scans and retries a stale snapshot", async () => {
+    const command = (id: string, atValue: number) => ({
+      id,
+      messageID: "a1",
+      at: atValue,
+      command: "echo hi",
+      preview: "echo hi",
+      tool: "bash",
+      nested: false,
+      status: "completed",
+      exit: 0,
+      duration: 100,
+      background: false,
+      truncated: false,
+      program: "echo",
+      programs: ["echo"],
+      lines: 1,
+      heredoc: false,
+      inline: false,
+      output: "",
+      outChars: 0,
+      outLines: 0,
+    })
+    const file = (path: string) => ({
+      path,
+      reads: 1,
+      writes: 0,
+      searches: 0,
+      additions: 0,
+      deletions: 0,
+      opsCount: 1,
+      lines: 0,
+      latestAt: 1,
+      ops: [{ id: `op-${path}`, messageID: "a1", at: 1, kind: "read", path, tool: "read", additions: 0, deletions: 0, status: "completed" }],
+    })
+    const commands = [command("c1", 1), command("c2", 2)]
+    const files = [file("src/a.ts"), file("src/b.ts")]
+    const commandSummary = { runs: 2, failed: 0, totalMs: 200, background: 0, programs: [{ name: "echo", count: 2 }] }
+    let phase = 0
+    let staleCalls = 0
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method !== "toolScan") return undefined
+        if (input.part === "core") {
+          return {
+            revision: 1,
+            commands: [],
+            files: [],
+            commandSummary,
+            chunked: true,
+            key: phase === 0 ? "scan-old" : "scan-new",
+          }
+        }
+        if (input.part === "commands" && phase === 0) {
+          phase = 1
+          staleCalls += 1
+          return { chunked: true, stale: true, key: "scan-new", revision: 1 }
+        }
+        const source = input.part === "commands" ? commands : input.part === "files" ? files : []
+        const offset = typeof input.offset === "number" ? input.offset : 0
+        const rows = source.slice(offset, offset + 1)
+        return {
+          chunked: true,
+          key: input.key,
+          revision: 1,
+          part: input.part,
+          offset,
+          rowCount: source.length,
+          rows,
+        }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_scan", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => ds.toolScan !== undefined && ds.toolScanPending === false)
+    assert.equal(phase, 1)
+    assert.equal(staleCalls, 1)
+    assert.equal(ds.toolScanFailed, false)
+    assert.equal(ds.toolScan?.revision, 1)
+    assert.deepEqual(ds.toolScan?.commands, commands)
+    assert.deepEqual(ds.toolScan?.files, files)
+    assert.deepEqual(ds.toolScan?.commandSummary, commandSummary)
+    const scanCalls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan")
+    const cores = scanCalls.filter((call) => call.input.part === "core")
+    assert.equal(cores.length, 2)
+    const retriedCommands = scanCalls.filter((call) => call.input.part === "commands" && call.input.key === "scan-new")
+    assert.deepEqual(
+      retriedCommands.map((call) => call.input.offset),
+      [0, 1],
+    )
+    const retriedFiles = scanCalls.filter((call) => call.input.part === "files" && call.input.key === "scan-new")
+    assert.deepEqual(
+      retriedFiles.map((call) => call.input.offset),
+      [0, 1],
+    )
+  })
+
+  test("stops retrying a tool scan that stays stale", async () => {
+    let cores = 0
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method !== "toolScan") return undefined
+        if (input.part === "core") {
+          cores += 1
+          return { revision: 1, commands: [], files: [], chunked: true, key: `scan-${cores}` }
+        }
+        return { chunked: true, stale: true, key: "scan-new", revision: 1 }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_scan_stale", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => ds.toolScanFailed === true && ds.toolScanPending === false)
+    assert.equal(cores, 3)
+    assert.equal(ds.toolScanFailed, true)
+    assert.equal(ds.toolScan, undefined)
+  })
+
+  test("retries a transient tool scan failure instead of failing the files and commands sections", async () => {
+    let failedOnce = false
+    const fake = fakeRuntime({
+      fail: (method) => {
+        if (method !== "toolScan" || failedOnce) return false
+        failedOnce = true
+        return true
+      },
+    })
+    fake.host.set("ses_scan_retry", { messages: [], revision: 1, index: new Map() })
+    const ds = datasetOf(fake.state, "ses_scan_retry", "local", "D:/repo")
+    ds.revision = 1
+    ensureToolScan(fake.rt, ds)
+    assert.equal(ds.toolScanPending, true)
+    assert.equal(ds.toolScanFailed, false)
+    await waitFor(() => ds.toolScan !== undefined && ds.toolScanPending === false)
+    assert.equal(ds.toolScanFailed, false)
+    assert.equal(ds.toolScan?.revision, 1)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "toolScan").length, 2)
+  })
+
+  test("adopts a newer host revision from toolScan and refreshes the analysis", async () => {
+    const fake = fakeRuntime()
+    fake.host.set("ses_scan_ahead", {
+      messages: [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }],
+      revision: 2,
+      index: new Map([["u1", 0]]),
+    })
+    const ds = datasetOf(fake.state, "ses_scan_ahead", "local", "D:/repo")
+    ds.revision = 1
+    ensureToolScan(fake.rt, ds)
+    await waitFor(() => ds.toolScan !== undefined && ds.analysis?.revision === 2 && ds.toolScanPending === false)
+    assert.equal(ds.revision, 2)
+    assert.equal(ds.toolScanFailed, false)
+    assert.equal(ds.toolScan?.revision, 2)
+    assert.equal(ds.analysis?.messageCount, 1)
+  })
+
+  test("ignores an out-of-order ingest reply that would regress the dataset revision", async () => {
+    const fake = fakeRuntime({
+      pages: (path) => {
+        if (path.includes("order=desc")) {
+          return { data: [{ id: "m2", type: "user", text: "two", time: { created: 2 } }], cursor: { next: "older" } }
+        }
+        if (path.includes("cursor=older")) {
+          return { data: [{ id: "m1", type: "user", text: "one", time: { created: 1 } }], cursor: {} }
+        }
+        return undefined
+      },
+      rpc: (method, input) => {
+        if (method !== "ingest") return undefined
+        return input.mode === "reset" ? { revision: 5, count: 1 } : { revision: 4, count: 2 }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_reorder", "local", "D:/repo")
+    assert.equal(await fetchAllMessages(fake.rt, ds), true)
+    assert.equal(ds.revision, 5)
+    assert.equal(ds.messageCount, 1)
+  })
+
   test("tracks price versions per directory and avoids analysis retry loops", async () => {
     const fake = fakeRuntime({ analysisPriceVersion: 0 })
     fake.state.priceVersions.set("D:/repo", 1)
@@ -337,9 +996,22 @@ describe("session loading", () => {
     assert.equal(priceCall?.directory, "D:/repo")
   })
 
+  test("targets the session's server for host probes, prices and requests", async () => {
+    const fake = fakeRuntime()
+    ensureSession(fake.rt, "ses_remote", "https://remote.example/", "D:/repo")
+    await tick()
+    const host = (method: string) => fake.calls.find((call) => call.kind === "rpc" && call.method === method)
+    assert.equal(host("hello")?.server, "https://remote.example/")
+    assert.equal(host("prices")?.server, "https://remote.example/")
+    assert.equal(host("analyze")?.server, "https://remote.example/")
+    const info = fake.calls.find((call) => call.kind === "rest" && call.path === "/api/session/ses_remote")
+    assert.equal(info?.server, "https://remote.example/")
+    assert.equal(fake.state.hostServerId, "https://remote.example/")
+  })
+
   test("handles a missing host probe and missing prices", async () => {
     const fake = fakeRuntime({ fail: (_method, path) => path === "rpc" })
-    probeHost(fake.rt)
+    probeHost(fake.rt, "local")
     await tick()
     assert.equal(fake.state.hostProbeFailed, true)
     assert.equal(fake.state.hostProbed, true)
@@ -354,11 +1026,13 @@ describe("headers, children and fleet", () => {
     ds.headersLoaded = true
     requestHeader(fake.rt, ds, 0)
     assert.equal(ds.header, null)
+    const dataRev = fake.state.rev.data
     requestHeader(fake.rt, ds, at(10))
     assert.equal(ds.headerLoading, true)
     await tick()
     assert.equal(ds.headerLoading, false)
     assert.ok(ds.header !== null && ds.header !== undefined)
+    assert.equal(fake.state.rev.data, dataRev)
     const calls = fake.calls.length
     requestHeader(fake.rt, ds, at(10))
     assert.equal(fake.calls.length, calls)
@@ -439,6 +1113,21 @@ describe("headers, children and fleet", () => {
     ])
   })
 
+  test("keeps the last fleet detail visible while a newer revision loads", async () => {
+    const fake = fakeRuntime()
+    assert.equal(ensureFleetDetail(fake.rt, "ses_fd", "ses_fd|r1", "local", "D:/repo"), undefined)
+    await tick()
+    const first = ensureFleetDetail(fake.rt, "ses_fd", "ses_fd|r1", "local", "D:/repo")
+    assert.ok(first !== undefined)
+    const stale = ensureFleetDetail(fake.rt, "ses_fd", "ses_fd|r2", "local", "D:/repo")
+    assert.equal(stale, first, "the previous detail stays mounted while the next revision loads")
+    assert.equal(fake.state.fleetDetailPending.has("ses_fd|r2"), true)
+    await tick()
+    const next = ensureFleetDetail(fake.rt, "ses_fd", "ses_fd|r2", "local", "D:/repo")
+    assert.ok(next !== undefined && next !== first)
+    assert.equal(fake.state.fleetDetailCache.has("ses_fd|r1"), false, "older snapshots of the same session are evicted")
+  })
+
   test("loads a whole family with child transcripts streamed to the host", async () => {
     const fake = fakeRuntime({
       children: {
@@ -501,7 +1190,7 @@ describe("headers, children and fleet", () => {
     await sleep(200)
     assert.equal(ds.timers.structureTail, undefined)
     assert.equal(ds.messageCount, 0)
-    assert.equal(fake.calls.some((call) => call.method === "analyze" || (call.kind === "rest" && call.path.includes("/message?limit=100"))), false)
+    assert.equal(fake.calls.some((call) => call.method === "analyze" || (call.kind === "rest" && call.path.includes("/message?limit=20"))), false)
 
     // Completion events coalesce into a single tail refresh.
     handleServerEvent(fake.rt, { type: "session.step.ended", data: { sessionID: "ses_e" } })
@@ -532,6 +1221,81 @@ describe("headers, children and fleet", () => {
     handleServerEvent(fake.rt, { type: "x", data: {} })
   })
 
+  test("does not repaint visible Details or Fleet for usage and snapshot updates", async () => {
+    const fake = fakeRuntime()
+    const ds = datasetOf(fake.state, "ses_use", "local", "D:/repo")
+    ds.info = {
+      id: "ses_use",
+      title: "session",
+      agent: "build",
+      cost: 1,
+      tokens: { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } },
+    }
+    const bumps: string[] = []
+    ;(fake.rt as any).bump = (key: string) => {
+      bumps.push(key)
+      bumpRevs(fake.state, key as never)
+      fake.rt.fire()
+    }
+    ;(fake.rt as any).activeSessionId = "ses_use"
+    memoryOf("ses_use").ui.view = "browser"
+    const tokens = { input: 2, output: 3, reasoning: 0, cache: { read: 0, write: 0 } }
+    handleServerEvent(fake.rt, { type: "session.usage.updated", data: { sessionID: "ses_use", cost: 2, tokens } })
+    assert.equal(ds.info.cost, 2)
+    assert.deepEqual(ds.info.tokens, tokens)
+    assert.deepEqual(bumps, [], "Details does not show cost/tokens, so no repaint is needed")
+    memoryOf("ses_use").ui.view = "fleet"
+    handleServerEvent(fake.rt, { type: "session.usage.updated", data: { sessionID: "ses_use", cost: 3, tokens } })
+    assert.equal(ds.info.cost, 3)
+    assert.deepEqual(bumps, [], "Fleet picks up usage from its next step/tail model refresh")
+    memoryOf("ses_use").ui.view = "overview"
+    handleServerEvent(fake.rt, { type: "session.usage.updated", data: { sessionID: "ses_use", cost: 4, tokens } })
+    assert.equal(ds.info.cost, 4)
+    assert.deepEqual(bumps, ["data"], "Overview still refreshes its cost and token stats")
+
+    bumps.length = 0
+    for (const view of ["browser", "fleet"] as const) {
+      memoryOf("ses_use").ui.view = view
+      ensureSnapshot(fake.rt, ds)
+      await tick()
+      assert.deepEqual(bumps, [], `snapshot completion does not repaint ${view}`)
+    }
+    memoryOf("ses_use").ui.view = "overview"
+    ensureSnapshot(fake.rt, ds)
+    await tick()
+    assert.deepEqual(bumps, ["data"], "Overview still repaints when its snapshot arrives")
+  })
+
+  test("stages background analysis warmup while Details stays visible", async () => {
+    const fake = fakeRuntime()
+    fake.messages.set("ses_stage", [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }])
+    ensureSession(fake.rt, "ses_stage", "local", "D:/repo")
+    await tick()
+    const ds = fake.state.datasets.get("ses_stage")!
+    const ui = memoryOf("ses_stage").ui
+    ui.view = "browser"
+    ds.cache.detailsShown = true
+    ds.cache.trendBase = { key: "old-trend", value: "old" }
+    ds.cache.timingBase = { key: "old-timing", value: "old" }
+    ds.cache.chartLinks = { key: "old-links", value: "old" }
+    fake.messages.set("ses_stage", [
+      { id: "u1", type: "user", text: "hi", time: { created: 1 } },
+      { id: "a1", type: "assistant", content: [], time: { created: 2 } },
+    ])
+    assert.equal(await fetchTail(fake.rt, ds), true)
+    const oldAnalysis = ds.analysis
+    requestAnalysis(fake.rt, ds)
+    for (let index = 0; index < 8; index++) await Promise.resolve()
+    assert.equal(ds.analysis, oldAnalysis, "new analysis waits for its chart models")
+    assert.notEqual(ds.cache.detailsWarm, true, "Details never falls back to the loading card")
+    assert.equal(ds.cache.trendBase.value, "old")
+    await tick()
+    assert.notEqual(ds.analysis, oldAnalysis)
+    assert.notEqual(ds.cache.detailsWarm, true)
+    assert.notEqual(ds.cache.trendBase.value, "old")
+    assert.ok(String(ds.cache.trendBase.key).includes(String(ds.analysisVersion)))
+  })
+
   test("skips tail refresh for unloaded, failed or disposed datasets", async () => {
     const unloaded = fakeRuntime()
     const idle = datasetOf(unloaded.state, "ses_idle", "local", "D:/repo")
@@ -539,9 +1303,9 @@ describe("headers, children and fleet", () => {
     await sleep(200)
     await tick()
     assert.equal(idle.timers.structureTail, undefined)
-    assert.equal(unloaded.calls.some((call) => call.method === "analyze" || (call.kind === "rest" && call.path.includes("/message?limit=100"))), false)
+    assert.equal(unloaded.calls.some((call) => call.method === "analyze" || (call.kind === "rest" && call.path.includes("/message?limit=20"))), false)
 
-    const failed = fakeRuntime({ fail: (method, path) => method === "GET" && path.includes("/message?limit=100") })
+    const failed = fakeRuntime({ fail: (method, path) => method === "GET" && path.includes("/message?limit=20") })
     const broken = datasetOf(failed.state, "ses_broken", "local", "D:/repo")
     broken.loaded = true
     handleServerEvent(failed.rt, { type: "session.step.ended", data: { sessionID: "ses_broken" } })
@@ -570,9 +1334,13 @@ describe("lazy host data", () => {
     const ds = datasetOf(fake.state, "ses_lazy", "local", "D:/repo")
     fake.messages.set("ses_lazy", [{ id: "u1", type: "user", text: "hi", time: { created: 1 } }])
     assert.equal(await fetchAllMessages(fake.rt, ds), true)
+    const dataRev = fake.state.rev.data
     ensureToolScan(fake.rt, ds)
     await tick()
     assert.equal(ds.toolScan?.revision, ds.revision)
+    assert.equal(fake.state.rev.data, dataRev)
+    assert.ok((ds.cache.detailsRevs.files as number) > 0)
+    assert.ok((ds.cache.detailsRevs.commands as number) > 0)
     const scopeInput = { sessionID: "ses_lazy", includeStep: true, headerState: "pending" as const }
     const first = ensureBrowser(fake.rt, ds, "main", { ...scopeInput, flat: true, query: "hi" }, "key-1", "scope-1")
     assert.equal(first.data, undefined)
@@ -581,6 +1349,15 @@ describe("lazy host data", () => {
     const second = ensureBrowser(fake.rt, ds, "main", { ...scopeInput, flat: true, query: "hi" }, "key-1", "scope-1")
     assert.equal(second.exact, true)
     assert.deepEqual(second.data, { groups: [] })
+    // A new transcript revision reuses the previous rows until the host answers.
+    const staleInput = { ...scopeInput, flat: true, query: "hi" }
+    ds.revision = 2
+    const stale = ensureBrowser(fake.rt, ds, "main", staleInput, "key-2", "scope-2")
+    assert.equal(stale.pending, true)
+    assert.equal(stale.exact, false)
+    assert.deepEqual(stale.data, { groups: [] })
+    await tick()
+    assert.equal(ensureBrowser(fake.rt, ds, "main", staleInput, "key-2", "scope-2").exact, true)
     ensureBrowserDetails(fake.rt, ds, scopeInput, "scope-1", ["u1", "u1"])
     await tick()
     assert.deepEqual(browserDetailOf(ds, "u1"), { text: "detail u1" })
@@ -606,6 +1383,262 @@ describe("lazy host data", () => {
     assert.equal(ensureFleetDetail(fake.rt, "ses_lazy", "detail-1", "local", "D:/repo"), undefined)
     await tick()
     assert.deepEqual(fake.state.fleetDetailCache.get("detail-1")?.rows, [])
+  })
+})
+
+describe("paged host lists", () => {
+  test("loads file, command, op and fleet message pages on demand and retries", async () => {
+    const fileRows = Array.from({ length: 120 }, (_, index) => ({
+      path: `src/f${index}.ts`,
+      reads: 1,
+      writes: 0,
+      searches: 0,
+      additions: 0,
+      deletions: 0,
+      opsCount: 1,
+      lines: 0,
+      latestAt: 100 - index,
+      ops: [],
+    }))
+    const commandRows = Array.from({ length: 120 }, (_, index) => ({
+      id: `cmd_${index}`,
+      messageID: "a1",
+      at: 100 - index,
+      command: `npm run ${index}`,
+      preview: `npm run ${index}`,
+      tool: "bash",
+      nested: false,
+      status: "completed",
+      duration: index,
+      background: false,
+      truncated: false,
+      timeoutMs: 1000,
+      program: "npm",
+      programs: ["npm"],
+      lines: 1,
+      heredoc: false,
+      inline: false,
+      output: "",
+      outChars: 0,
+      outLines: 0,
+    }))
+    const fleetRows = Array.from({ length: 120 }, (_, index) => ({
+      id: `row_${index}`,
+      kind: "user",
+      text: `message ${index}`,
+      at: 1000 - index,
+    }))
+    const opRows = (path: string) =>
+      Array.from({ length: 120 }, (_, index) => ({
+        id: `op_${index}`,
+        messageID: "a1",
+        at: 1000 - index,
+        kind: "write",
+        path,
+        tool: "write",
+        additions: 1,
+        deletions: 0,
+        status: "completed",
+      }))
+    let failPaged = false
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method === "fileList") {
+          if (failPaged) return {}
+          const offset = Number(input.offset) || 0
+          return {
+            revision: 1,
+            groupCount: fileRows.length,
+            kindCounts: {
+              all: { files: fileRows.length, ops: fileRows.length },
+              read: { files: fileRows.length, ops: fileRows.length },
+              write: { files: 0, ops: 0 },
+              search: { files: 0, ops: 0 },
+              image: { files: 0, ops: 0 },
+            },
+            total: fileRows.length,
+            added: 0,
+            removed: 0,
+            offset,
+            rows: fileRows.slice(offset, offset + 50),
+          }
+        }
+        if (method === "commandList") {
+          if (failPaged) return {}
+          const offset = Number(input.offset) || 0
+          return {
+            revision: 1,
+            summary: { runs: 120, failed: 0, totalMs: 0, background: 0, programs: [{ name: "npm", count: 120 }] },
+            counts: { all: 120, failed: 0, slow: 0, background: 0 },
+            total: 120,
+            offset,
+            rows: commandRows.slice(offset, offset + 50),
+            ...(input.program === "npm" ? { effectiveProgram: "npm" } : {}),
+          }
+        }
+        if (method === "fileOps") {
+          if (failPaged) return {}
+          const rows = opRows(input.path)
+          const offset = Number(input.offset) || 0
+          const limit = Number(input.limit) || 50
+          return { revision: 1, total: rows.length, offset, rows: rows.slice(offset, offset + limit) }
+        }
+        if (method === "fleetDetail") {
+          if (failPaged) return {}
+          const offset = Number(input.offset) || 0
+          const limit = Number(input.limit) || MESSAGE_PAGE
+          return {
+            detail: {
+              sessionID: input.sessionID,
+              steps: 1,
+              rows: fleetRows.slice(offset, offset + limit),
+              rowCount: fleetRows.length,
+              offset,
+            },
+          }
+        }
+        return undefined
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_paged", "local", "D:/repo")
+    ds.revision = 1
+    ds.directory = "D:/repo"
+    ds.loaded = true
+
+    const fileQuery = { query: "", filter: "all" as const, sort: "count" as const }
+    const filePending = ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    assert.equal(filePending.pending, true)
+    assert.equal(filePending.meta, undefined)
+    await tick()
+    const fileFirst = ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    assert.equal(fileFirst.pending, false)
+    assert.equal(fileFirst.meta?.total, 120)
+    assert.equal(fileListRowOf(fileFirst, 0)?.path, "src/f0.ts")
+    const fileCalls = () => fake.calls.filter((call) => call.kind === "rpc" && call.method === "fileList")
+    assert.equal(fileCalls().length, 1)
+    assert.equal(fileCalls()[0].input.offset, 0)
+    assert.equal(fileCalls()[0].input.limit, 50)
+    ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    assert.equal(fileCalls().length, 1, "cached file pages are not re-requested")
+    ensureFileList(fake.rt, ds, fileQuery, { first: 100, last: 100 })
+    await tick()
+    const filePage2 = ensureFileList(fake.rt, ds, fileQuery, { first: 100, last: 100 })
+    assert.equal(fileCalls().length, 2)
+    assert.equal(fileCalls()[1].input.offset, 100)
+    assert.equal(fileListRowOf(filePage2, 100)?.path, "src/f100.ts")
+    assert.equal(fileListRowOf(filePage2, 0), undefined, "distant pages are evicted")
+
+    ds.loadingHistory = true
+    ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    await tick()
+    assert.equal(fileCalls().at(-1)?.input.recent, 200, "partial history uses the recent scan window")
+    ds.loadingHistory = false
+
+    const commandQuery = {
+      filter: "all" as const,
+      sort: "latest" as const,
+      query: "",
+      program: "npm",
+    }
+    const commandPending = ensureCommandList(fake.rt, ds, commandQuery, { first: 0, last: 0 })
+    assert.equal(commandPending.pending, true)
+    await tick()
+    const commandFirst = ensureCommandList(fake.rt, ds, commandQuery, { first: 0, last: 0 })
+    assert.equal(commandFirst.meta?.effectiveProgram, "npm")
+    assert.equal(commandListRowOf(commandFirst, 0)?.id, "cmd_0")
+    const commandCalls = () => fake.calls.filter((call) => call.kind === "rpc" && call.method === "commandList")
+    assert.equal(commandCalls().length, 1)
+    assert.equal(commandCalls()[0].input.program, "npm")
+    ensureCommandList(fake.rt, ds, commandQuery, { first: 0, last: 0 })
+    assert.equal(commandCalls().length, 1)
+    ensureCommandList(fake.rt, ds, commandQuery, { first: 60, last: 60 })
+    await tick()
+    const commandPage1 = ensureCommandList(fake.rt, ds, commandQuery, { first: 60, last: 60 })
+    assert.equal(commandCalls().length, 2)
+    assert.equal(commandCalls()[1].input.offset, 50)
+    assert.equal(commandListRowOf(commandPage1, 60)?.id, "cmd_60")
+    assert.equal(commandListRowOf(commandPage1, 0)?.id, "cmd_0", "adjacent page stays cached")
+    ensureCommandList(fake.rt, ds, commandQuery, { first: 110, last: 110 })
+    await tick()
+    const commandPage2 = ensureCommandList(fake.rt, ds, commandQuery, { first: 110, last: 110 })
+    assert.equal(commandCalls().length, 3)
+    assert.equal(commandCalls()[2].input.offset, 100)
+    assert.equal(commandListRowOf(commandPage2, 110)?.id, "cmd_110")
+    assert.equal(commandListRowOf(commandPage2, 0), undefined, "distant pages are evicted")
+
+    const opsFirst = ensureFileOps(fake.rt, ds, { path: "src/f0.ts", limit: 50 })
+    assert.equal(opsFirst.pending, true)
+    assert.equal(opsFirst.loaded, false)
+    await tick()
+    const opsLoaded = ensureFileOps(fake.rt, ds, { path: "src/f0.ts", limit: 50 })
+    assert.equal(opsLoaded.loaded, true)
+    assert.equal(opsLoaded.rows.length, 50)
+    assert.equal(opsLoaded.total, 120)
+    assert.equal(fileOpsViewOf(ds, "src/f0.ts", undefined, 50).loaded, true)
+    const opsCalls = () => fake.calls.filter((call) => call.kind === "rpc" && call.method === "fileOps")
+    assert.equal(opsCalls().length, 1)
+    ensureFileOps(fake.rt, ds, { path: "src/f0.ts", limit: 50 })
+    assert.equal(opsCalls().length, 1)
+    ensureFileOps(fake.rt, ds, { path: "src/f0.ts", limit: 100 })
+    await tick()
+    const opsMore = ensureFileOps(fake.rt, ds, { path: "src/f0.ts", limit: 100 })
+    assert.equal(opsCalls().length, 2)
+    assert.equal(opsCalls()[1].input.limit, 100)
+    assert.equal(opsMore.rows.length, 100)
+
+    // Failures flag the list and explicit retry clears the failed cache.
+    failPaged = true
+    ds.cache.fileList = undefined
+    ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    await tick()
+    const failedFiles = ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    assert.equal(failedFiles.failed, true)
+    assert.equal(ds.toolScanFailed, true)
+    retryListScans(fake.rt, ds)
+    assert.equal(ds.toolScanFailed, false)
+    assert.equal(ds.cache.fileList, undefined)
+    failPaged = false
+    ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 })
+    await tick()
+    assert.equal(ensureFileList(fake.rt, ds, fileQuery, { first: 0, last: 0 }).failed, false)
+
+    assert.equal(ensureFleetDetail(fake.rt, "ses_paged", "ses_paged|r1", "local", "D:/repo"), undefined)
+    await tick()
+    const detail = fake.state.fleetDetailCache.get("ses_paged|r1")
+    assert.equal(detail?.rows.length, 0, "paged fleet detail keeps metadata only in the detail cache")
+    assert.equal(detail?.rowCount, 120)
+    assert.equal(detail?.offset, 0)
+    const fleetCalls = () => fake.calls.filter((call) => call.kind === "rpc" && call.method === "fleetDetail" && call.input.offset !== undefined)
+    assert.equal(fleetCalls()[0].input.limit, MESSAGE_PAGE)
+    let pagesView = fleetMessagePagesViewOf(fake.state, "ses_paged|r1")
+    assert.equal(pagesView?.loaded, MESSAGE_PAGE)
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 0)?.id, "row_0")
+    ensureFleetMessagePages(fake.rt, "ses_paged", "ses_paged|r1", { first: 30, last: 30 }, "local", "D:/repo")
+    await tick()
+    pagesView = fleetMessagePagesViewOf(fake.state, "ses_paged|r1")
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 30)?.id, "row_30")
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 0)?.id, "row_0", "adjacent transcript page stays cached")
+    ensureFleetMessagePages(fake.rt, "ses_paged", "ses_paged|r1", { first: 50, last: 50 }, "local", "D:/repo")
+    await tick()
+    pagesView = fleetMessagePagesViewOf(fake.state, "ses_paged|r1")
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 50)?.id, "row_50")
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 30)?.id, "row_30", "previous adjacent page stays cached")
+    assert.equal(fleetMessageRowOf(pagesView, MESSAGE_PAGE, 0), undefined, "distant transcript pages are dropped")
+    assert.equal(pagesView?.loaded, MESSAGE_PAGE * 2)
+    const fleetPageCalls = fleetCalls().map((call) => call.input.offset)
+    assert.ok(fleetPageCalls.includes(0))
+    assert.ok(fleetPageCalls.includes(MESSAGE_PAGE))
+    assert.ok(fleetPageCalls.includes(MESSAGE_PAGE * 2))
+
+    // A failed fleet page can be retried through the inspector retry.
+    failPaged = true
+    fake.state.fleetMessagePages.get("ses_paged|r1")?.pages.delete(1)
+    ensureFleetMessagePages(fake.rt, "ses_paged", "ses_paged|r1", { first: 30, last: 30 }, "local", "D:/repo")
+    await tick()
+    assert.equal(fleetMessagePagesViewOf(fake.state, "ses_paged|r1")?.failed, true)
+    failPaged = false
+    retryFleetDetail(fake.rt, "ses_paged|r1")
+    assert.equal(fleetMessagePagesViewOf(fake.state, "ses_paged|r1"), undefined)
   })
 })
 
@@ -676,11 +1709,11 @@ describe("failures, retries and live metadata", () => {
     tds.revision = 1
     failures.add("toolScan")
     ensureToolScan(rt, tds)
-    await tick()
+    await waitFor(() => tds.toolScanFailed === true && tds.toolScanPending === false)
     assert.equal(tds.toolScanFailed, true)
     failures.delete("toolScan")
     retryToolScan(rt, tds)
-    await tick()
+    await waitFor(() => tds.toolScan !== undefined && tds.toolScanPending === false)
     assert.equal(tds.toolScanFailed, false)
     assert.equal(tds.toolScan?.revision, 1)
 

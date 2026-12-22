@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { describe, test } from "vitest"
 import type { SessionMessageInfo } from "@opencode/client"
 import type { HeaderDetail } from "../../src/shared/header.ts"
-import { buildBrowserGroups, buildStepBrief, groupDeltas, groupItems, type BrowserGroup } from "../../src/shared/browser.ts"
+import { browserGroupCount, buildBrowserGroups, buildStepBrief, groupDeltas, groupItems, type BrowserGroup } from "../../src/shared/browser.ts"
 import { assistant, at } from "./fixtures.ts"
 
 describe("buildBrowserGroups", () => {
@@ -128,15 +128,20 @@ describe("groupDeltas", () => {
       { key: "system", tokens: 120, rows: [{}, {}] },
       { key: "tools", tokens: 50, rows: [{}] },
       { key: "user", tokens: 10, rows: [] },
+      { key: "assistant", tokens: 30, count: 4, rows: [] },
     ] as unknown as BrowserGroup[]
     const base = [
       { key: "system", tokens: 100, rows: [{}] },
       { key: "tools", tokens: 70, rows: [{}] },
+      { key: "assistant", tokens: 10, count: 1, rows: [] },
     ] as unknown as BrowserGroup[]
     const deltas = groupDeltas(current, base)
     assert.deepEqual(deltas.system, { tokens: 20, items: 1 })
     assert.deepEqual(deltas.tools, { tokens: -20, items: 0 })
     assert.deepEqual(deltas.user, { tokens: 10, items: 0 })
+    assert.deepEqual(deltas.assistant, { tokens: 20, items: 3 })
+    assert.equal(browserGroupCount({ rows: [{} as any, {} as any] }), 2)
+    assert.equal(browserGroupCount({ rows: [], count: 5 }), 5)
     assert.deepEqual(groupDeltas(current, undefined), {})
   })
 })

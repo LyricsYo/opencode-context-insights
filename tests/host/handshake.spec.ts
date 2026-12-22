@@ -38,8 +38,13 @@ describe("host handshake", () => {
       "headers",
       "headersMany",
       "ingest",
+      "hydrate",
+      "overview",
       "analyze",
       "toolScan",
+      "fileList",
+      "fileOps",
+      "commandList",
       "browser",
       "browserDetail",
       "brief",
@@ -173,10 +178,28 @@ describe("host RPC reads", () => {
   test("wires the server-side analysis RPCs", async () => {
     const { handlers } = await setup()
     await handlers.ingest({ sessionID: "ses_x", mode: "reset", messages: [] })
+    const originalDb = process.env.OPENCODE_DB
+    process.env.OPENCODE_DB = ":memory:"
+    try {
+      assert.deepEqual(await handlers.hydrate({ sessionID: "ses_x" }), { available: false })
+      assert.deepEqual(await handlers.overview({ sessionID: "ses_x" }), { available: false })
+    } finally {
+      if (originalDb === undefined) delete process.env.OPENCODE_DB
+      else process.env.OPENCODE_DB = originalDb
+    }
     const analysis = (await handlers.analyze({ sessionID: "ses_x" })) as { messageCount: number }
     assert.equal(analysis.messageCount, 0)
     const scan = (await handlers.toolScan({ sessionID: "ses_x" })) as { commands: unknown[]; files: unknown[] }
     assert.deepEqual(scan.commands, [])
+    const filePage = (await handlers.fileList({ sessionID: "ses_x" })) as { rows: unknown[]; total: number }
+    assert.deepEqual(filePage.rows, [])
+    assert.equal(filePage.total, 0)
+    const opsPage = (await handlers.fileOps({ sessionID: "ses_x", path: "missing" })) as { rows: unknown[]; total: number }
+    assert.deepEqual(opsPage.rows, [])
+    assert.equal(opsPage.total, 0)
+    const commandPage = (await handlers.commandList({ sessionID: "ses_x" })) as { rows: unknown[]; total: number }
+    assert.deepEqual(commandPage.rows, [])
+    assert.equal(commandPage.total, 0)
     const groups = (await handlers.browser({ sessionID: "ses_x", includeStep: true, headerState: "pending" })) as {
       groups: unknown[]
     }

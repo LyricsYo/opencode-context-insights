@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { describe, test } from "vitest"
-import { clock, fmt, percent, percent2, span, stamp } from "../../src/shared/format.ts"
+import { clock, fmt, localTimeParts, percent, percent2, setUtcOffset, span, stamp } from "../../src/shared/format.ts"
 
 describe("fmt", () => {
   test("rounds small numbers and adds k/M suffixes at their thresholds", () => {
@@ -42,6 +42,20 @@ describe("span", () => {
 describe("clock", () => {
   test("keeps the date next to the time", () => {
     assert.match(clock(Date.UTC(2026, 10, 16, 8, 41)), /^\d{2}-\d{2} \d{2}:\d{2}$/)
+  })
+})
+
+describe("client time zone", () => {
+  test("clock, stamp and localTimeParts use the installed UTC offset", () => {
+    const at = Date.UTC(2026, 10, 16, 23, 41, 7)
+    setUtcOffset(() => 8 * 3600)
+    try {
+      assert.equal(clock(at), "11-17 07:41")
+      assert.equal(stamp(at), "2026-11-17 07:41:07")
+      assert.deepEqual(localTimeParts(at), { year: 2026, month: 11, day: 17, hour: 7, minute: 41, second: 7 })
+    } finally {
+      setUtcOffset()
+    }
   })
 })
 

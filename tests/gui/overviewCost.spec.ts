@@ -30,6 +30,10 @@ function texts(node: any): string[] {
   if (node === null || typeof node !== "object") return []
   const out: string[] = []
   if (node.type === "text" && typeof node.props?.text === "string") out.push(node.props.text)
+  if (node.type === "virtualList" && typeof node.props?.renderRow === "function") {
+    const count = Math.min(Number(node.props.count) || 0, 50)
+    for (let index = 0; index < count; index++) out.push(...texts(node.props.renderRow(index)))
+  }
   const children = Array.isArray(node.children) ? node.children : node.children === undefined ? [] : [node.children]
   for (const child of children) out.push(...texts(child))
   return out
@@ -68,7 +72,7 @@ describe("overview cost", () => {
       timing: {
         gen: 0, reasoning: 0, text: 0, toolArgs: 0, split: false, genLeftover: 0,
         reasoningBlocks: 0, textBlocks: 0, toolArgBlocks: 0, tool: 0, toolCalls: 0,
-        question: 0, delegation: 0, overhead: 0, wall: 0, ttftSteps: 0, steps: 0,
+        question: 0, delegation: 0, overhead: 0, wall: 0, active: 0, other: 0, ttftSteps: 0, steps: 0,
         output: 0, decoded: 0, rate: 0,
       },
       events: [],
@@ -78,6 +82,8 @@ describe("overview cost", () => {
       costStats: { total: 0.4, average: 0.4, steps: 1, estimated: 0, fallback: 1 },
       childCosts: { ses_c2: { cost: 0.25, estimated: true } },
       turnCount: 1,
+      toolCallCount: 0,
+      sessionSpan: 0,
       eventCounts: { inject: 0, skill: 0, compaction: 0, model: 0, agent: 0, ask: 0, spawn: 0, error: 0 },
       eventTotal: 0,
       commandCount: 0,
@@ -143,11 +149,30 @@ describe("overview cost", () => {
       reducedMotion: false,
       ds: root,
     }
+    // Overview totals come from the host payload instead of client-side sums of rows.
+    const prior = root.analysis!
+    root.analysis = {
+      ...prior,
+      tools: [{ name: "read", calls: 2, failed: 0, unfinished: 0, total: 0 }],
+      toolCallCount: 7,
+      sessionSpan: 120_000,
+      timing: { ...prior.timing, active: 5000, other: 1500, wall: 6500 },
+    } as any
+    root.cache.historyPartial = true
+    const loading = texts(renderOverview(r))
+    assert.equal(loading.filter((text) => text === "Loading…").length, 4, "partial history hides volatile Overview sections")
+    assert.equal(loading.includes("7"), false)
+
+    root.cache.historyPartial = false
     const all = texts(renderOverview(r))
     assert.ok(all.includes("$1.1500"), `expected total cost, got ${all.filter((text) => text.startsWith("$")).join(", ")}`)
     assert.ok(all.includes("own $0.4000 + subagents $0.7500"))
     assert.ok(all.includes("includes models.dev estimates"))
     assert.ok(all.some((text) => text.includes("$0.250")))
     assert.ok(all.some((text) => text.includes("$0.500")))
+    assert.ok(all.includes("7"), "tool call total uses the host count, not the tool rows")
+    assert.ok(all.includes("5.0s"), "active time uses the host timing value")
+    assert.ok(all.includes("1.5s"), "other time uses the host timing value")
+    assert.ok(all.some((text) => text.includes("2m00s")), "session span uses the host value")
   })
 })

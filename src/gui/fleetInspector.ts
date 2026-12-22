@@ -7,7 +7,14 @@ import {
   type FleetDerived,
   type FleetInspectorUiState,
 } from "./fleetDerive.ts"
-import { retryFleetDetail } from "./data.ts"
+import {
+  ensureFleetMessagePages,
+  fleetMessagePagesViewOf,
+  fleetMessageRowOf,
+  retryFleetDetail,
+  type FleetMessagePagesView,
+} from "./data.ts"
+import type { FleetRow } from "../shared/fleet.ts"
 import {
   fleetDelegationMark,
   fleetHue,
@@ -15,7 +22,7 @@ import {
   fleetKindLabel,
   fleetStatusColor,
 } from "./fleetModel.ts"
-import { MESSAGE_PAGE, nearScrollBottom, nextLimit } from "./paging.ts"
+import { MESSAGE_PAGE } from "./paging.ts"
 import {
   Dot,
   ErrorNotice,
@@ -27,6 +34,9 @@ import {
   handler,
   hex,
   kids,
+  listScrollStampOf,
+  listScrollStateOf,
+  resetListScroll,
   type RenderCtx,
 } from "./render.ts"
 import { ui } from "./host.ts"
@@ -54,10 +64,12 @@ export function renderFleetInspector(r: RenderCtx, d: FleetDerived, baseVersion:
   }
   const limit = d.limitOf(node)
   const openKey = [...insp.openRows].sort().join(",")
+  const pageStamp = fleetMessagePagesViewOf(r.env.state, d.inspectedDetailKey)?.stamp ?? 0
   const version = [
     baseVersion,
     "inspector",
     node.id,
+    fleetIdOf(node),
     insp.promptExpanded ? 1 : 0,
     openKey,
     insp.messageLimit,
@@ -65,12 +77,16 @@ export function renderFleetInspector(r: RenderCtx, d: FleetDerived, baseVersion:
     fleetIdOf(d.inspectedDetail),
     d.inspectedDetailStatus,
     d.inspectedDetailKey ?? "",
+    pageStamp,
+    listScrollStampOf(r.ds, `fleet-messages:${node.id}`),
+    listScrollStampOf(r.ds, `fleet-delegations:${node.id}`),
+    fleetIdOf(d.heads),
     fleetIdOf(d.delegations),
     fleetIdOf(d.incoming),
     fleetIdOf(d.activeOf),
     limit ?? "",
   ].join("|")
-  return r.view.Memo("fleet:inspector", version, () => buildInspector(r, d, insp, limit))
+  return r.view.Memo("fleet:inspector", version, () => buildInspector(r, d, insp, limit, baseVersion, openKey))
 }
 
 function buildInspector(
@@ -78,6 +94,8 @@ function buildInspector(
   d: FleetDerived,
   insp: FleetInspectorUiState,
   limit: number | undefined,
+  baseVersion: string,
+  openKey: string,
 ): any {
   const t = r.env.T
   const node = d.inspected
@@ -87,10 +105,12 @@ function buildInspector(
   const pinned = r.ui.fleetPinned === node.id
   const incoming = d.incoming.get(node.id)
   const delegations = d.delegations.get(node.id) ?? []
-  const composition = detail?.composition
+  const head = d.heads.get(node.id)
+  const composition = detail?.composition ?? head?.composition
   const rows = detail?.rows ?? []
   const total = composition?.total ?? 0
-  const cost = detail?.cost ?? node.cost
+  const cost = detail?.cost ?? head?.cost ?? node.cost
+  const steps = detail?.steps ?? head?.steps
   const pctValue =
     composition !== undefined && limit !== undefined && limit > 0 && total > 0
       ? Math.round((total / limit) * 100)
@@ -174,8 +194,8 @@ function buildInspector(
   }
   chips.push(fleetChip(r, { key: "cost", name: t("fleet.cost"), value: `$${cost.toFixed(4)}` }))
   if (activeMs) chips.push(fleetChip(r, { key: "active", text: span(activeMs) }))
-  if (detail?.steps) {
-    chips.push(fleetChip(r, { key: "steps", text: t("fleet.steps", { n: String(detail.steps) }) }))
+  if (steps) {
+    chips.push(fleetChip(r, { key: "steps", text: t("fleet.steps", { n: String(steps) }) }))
   }
   if (pctValue !== undefined) chips.push(fleetChip(r, { key: "pct", text: `${pctValue}%` }))
   children.push(ui.row({ key: "chips", w: "full", gap: 6, align: "center", wrap: true }, chips))
@@ -268,7 +288,7 @@ function buildInspector(
     )
   }
 
-  const prompt = detail?.prompt
+  const prompt = detail?.prompt ?? head?.prompt
   if (prompt !== undefined) {
     const expanded = insp.promptExpanded
     children.push(
@@ -304,7 +324,28 @@ function buildInspector(
     }
   }
 
-  if (rows.length > 0) {
+  const paged = detail !== undefined && typeof detail.rowCount === "number" && d.inspectedDetailKey !== undefined
+  const rowCount = paged ? (detail?.rowCount ?? 0) : rows.length
+  if (rowCount > 0) {
+    const listKey = `fleet-messages:${node.id}`
+    let pageView: FleetMessagePagesView | undefined
+    if (paged) {
+      const resetSig = d.inspectedDetailKey ?? ""
+      if (r.ds.cache.fleetMessageReset !== resetSig) {
+        r.ds.cache.fleetMessageReset = resetSig
+        resetListScroll(r.ds, listKey)
+      }
+      const visible = listScrollStateOf(r.ds, listKey).visible
+      pageView = ensureFleetMessagePages(
+        r.env,
+        node.id,
+        d.inspectedDetailKey as string,
+        { first: visible.first, last: visible.last },
+        d.inspectedServerId ?? r.serverId,
+        d.inspectedDirectory ?? r.directory,
+      )
+    }
+    const shownCount = paged ? Math.min(pageView?.loaded ?? 0, rowCount) : rowCount
     children.push(
       fleetFieldRow(
         r,
@@ -312,112 +353,57 @@ function buildInspector(
         Faint(
           r,
           t("fleet.messageCount", {
-            shown: String(Math.min(insp.messageLimit, rows.length)),
-            total: String(rows.length),
+            shown: String(shownCount),
+            total: String(rowCount),
           }),
           { size: 11, noWrap: true },
         ),
         "messages-label",
       ),
     )
-    const shownRows = rows.slice().reverse().slice(0, insp.messageLimit)
-    const messageNodes = shownRows.map((row) => {
-      const open = insp.openRows.has(row.id)
-      const kindColor = fleetKindColor(row.kind)
-      const head = ui.box(
-        {
-          key: "head",
-          w: "full",
-          role: "button",
-          focusable: true,
-          cursor: "pointer",
-          label: clip(row.text, 140),
-          help: open ? undefined : row.text,
-          px: 4,
-          py: 2,
-          radius: 4,
-          gap: 6,
-          align: "center",
-          minW: 0,
-          fill: open ? hex(r, r.palette.alpha(0.05)) : undefined,
-          hover: hex(r, r.palette.alpha(0.06)),
-          onPress: handler(r, () => {
-            if (insp.openRows.has(row.id)) insp.openRows.delete(row.id)
-            else insp.openRows.add(row.id)
-            r.env.commitUi()
-          }),
-          hoverTransition: r.reducedMotion ? "instant" : 0.12,
-        },
-        kids(
-          ui.text(open ? "▾" : "▸", {
-            size: 10,
-            color: r.palette.textBase,
-            opacity: 0.5,
-            w: 10,
-            shrink: false,
-            noWrap: true,
-          }),
-          fleetBadge(r, fleetKindLabel(t, row.kind), {
-            color: kindColor,
-            fill: r.palette.colorAlpha(kindColor, 0.14),
-          }),
-          ui.text(clip(row.text, 140), {
-            size: 11,
-            color: r.palette.textBase,
-            opacity: 0.8,
-            truncate: true,
-            grow: 1,
-            minW: 0,
-          }),
-          Faint(r, clock(row.at), {
-            size: 11,
-            tabular: true,
-            noWrap: true,
-            shrink: false,
-          }),
-        ),
-      )
-      const rowChildren: any[] = [head]
-      if (open) {
-        rowChildren.push(
-          ui.box(
-            {
-              key: "md",
-              w: "full",
-              maxH: 260,
-              scrollY: true,
-              pad: 6,
-              radius: 5,
-              fill: hex(r, r.palette.alpha(0.05)),
-            },
-            [ui.markdown({ key: "markdown", source: row.text, size: 11, selectable: true })],
-          ),
-        )
-      }
-      return ui.col({ key: row.id, w: "full", gap: 2, minW: 0 }, rowChildren)
-    })
+    const rowAt = (index: number): FleetRow | undefined => {
+      if (paged) return pageView === undefined ? undefined : fleetMessageRowOf(pageView, MESSAGE_PAGE, index)
+      return rows[rows.length - 1 - index]
+    }
+    const anyOpen = insp.openRows.size > 0
     children.push(
-      ScrollList(
-        r,
-        {
-          key: `fleet-messages:${node.id}`,
-          maxH: 240,
-          gap: 1,
-          onScroll: (event: any) => {
-            if (!nearScrollBottom(event)) return
-            if (insp.messageLimit >= rows.length) return
-            const next = nextLimit(insp.messageLimit, rows.length, MESSAGE_PAGE)
-            if (next === insp.messageLimit) return
-            insp.messageLimit = next
-            r.env.commitUi()
-          },
+      ScrollList(r, {
+        key: listKey,
+        stateKey: listKey,
+        maxH: 240,
+        height: anyOpen ? 240 : Math.min(240, Math.max(28, Math.min(rowCount, 8) * 28)),
+        gap: 2,
+        count: rowCount,
+        rowHeight: 26,
+        overflow: anyOpen,
+        version: [
+          baseVersion,
+          node.id,
+          d.inspectedDetailKey ?? "",
+          pageView?.stamp ?? 0,
+          pageView?.failed ? 1 : 0,
+          openKey,
+          r.palette.key,
+          r.env.services?.I18n?.Locale?.()?.id ?? "",
+          r.reducedMotion ? 1 : 0,
+        ].join("|"),
+        rowKey: (index) => rowAt(index)?.id ?? `fleet-msg:${index}`,
+        renderRow: (index) => {
+          const row = rowAt(index)
+          if (row === undefined) {
+            return ui.row(
+              { key: `fleet-msg-loading:${index}`, w: "full", h: 24, px: 4, align: "center", opacity: 0.55 },
+              [Faint(r, t("loading"), { size: 11, noWrap: true })],
+            )
+          }
+          return fleetMessageRowNode(r, insp, row)
         },
-        ...messageNodes,
-      ),
+      }),
     )
   }
 
   if (delegations.length > 0) {
+    const listKey = `fleet-delegations:${node.id}`
     children.push(
       fleetFieldRow(
         r,
@@ -425,7 +411,7 @@ function buildInspector(
         Faint(
           r,
           t("fleet.delegationCount", {
-            shown: String(Math.min(insp.delegationLimit, delegations.length)),
+            shown: String(delegations.length),
             total: String(delegations.length),
           }),
           { size: 11, noWrap: true },
@@ -433,86 +419,177 @@ function buildInspector(
         "delegations-label",
       ),
     )
-    const delegationNodes = delegations.slice(0, insp.delegationLimit).map((row, index) => {
-      const linkable = row.childID !== undefined
-      const mark = fleetDelegationMark(row.status)
-      const text = row.childTitle ?? row.description
-      const help = row.result ?? row.prompt ?? row.description
-      const props: any = {
-        key: `delegation:${index}:${row.at}`,
-        w: "full",
-        role: linkable ? "button" : undefined,
-        focusable: linkable,
-        cursor: linkable ? "pointer" : undefined,
-        label: text,
-        help,
-        px: 4,
-        py: 2,
-        radius: 4,
-        gap: 6,
-        align: "center",
-        minW: 0,
-        hover: linkable ? hex(r, r.palette.alpha(0.06)) : undefined,
-        onPress: linkable ? handler(r, () => fleetPin(r, row.childID as string)) : undefined,
-        hoverTransition: r.reducedMotion ? "instant" : 0.12,
-      }
-      return ui.box(
-        props,
-        kids(
-          ui.box(
-            {
-              key: "glyph",
-              w: 16,
-              h: 16,
-              radius: 4,
-              align: "center",
-              justify: "center",
-              shrink: false,
-              fill: hex(r, r.palette.colorAlpha(mark.color, 0.16)),
-            },
-            [ui.text(mark.glyph, { size: 10, color: hex(r, mark.color), noWrap: true })],
-          ),
-          fleetBadge(r, row.agent ?? t("fleet.subagent")),
-          ui.text(text, {
-            size: 11,
-            color: r.palette.textBase,
-            truncate: true,
-            grow: 1,
-            minW: 0,
-            noWrap: true,
-          }),
-          !row.exact
-            ? Faint(r, "≈", { size: 11, help: t("fleet.guessed"), shrink: false, noWrap: true })
-            : null,
-          Faint(r, clock(row.at), {
-            size: 11,
-            tabular: true,
-            noWrap: true,
-            shrink: false,
-          }),
-        ),
-      )
-    })
     children.push(
-      ScrollList(
-        r,
-        {
-          key: `fleet-delegations:${node.id}`,
-          maxH: 240,
-          gap: 1,
-          onScroll: (event: any) => {
-            if (!nearScrollBottom(event)) return
-            if (insp.delegationLimit >= delegations.length) return
-            const next = nextLimit(insp.delegationLimit, delegations.length, MESSAGE_PAGE)
-            if (next === insp.delegationLimit) return
-            insp.delegationLimit = next
-            r.env.commitUi()
-          },
+      ScrollList(r, {
+        key: listKey,
+        stateKey: listKey,
+        maxH: 240,
+        height: Math.min(240, Math.max(28, delegations.length * 24)),
+        gap: 1,
+        count: delegations.length,
+        rowHeight: 24,
+        overflow: false,
+        version: [
+          baseVersion,
+          node.id,
+          fleetIdOf(delegations),
+          r.palette.key,
+          r.env.services?.I18n?.Locale?.()?.id ?? "",
+          r.reducedMotion ? 1 : 0,
+        ].join("|"),
+        rowKey: (index) => `delegation:${index}:${delegations[index]?.at ?? ""}`,
+        renderRow: (index) => {
+          const row = delegations[index]
+          if (row === undefined) {
+            return ui.row(
+              { key: `delegation-loading:${index}`, w: "full", h: 22, px: 4, align: "center", opacity: 0.55 },
+              [Faint(r, t("loading"), { size: 11, noWrap: true })],
+            )
+          }
+          return fleetDelegationNode(r, row, index)
         },
-        ...delegationNodes,
-      ),
+      }),
     )
   }
 
   return ui.col({ key: "fleet-inspector", w: "full", gap: 8 }, children)
+}
+
+function fleetMessageRowNode(r: RenderCtx, insp: FleetInspectorUiState, row: FleetRow): any {
+  const t = r.env.T
+  const open = insp.openRows.has(row.id)
+  const kindColor = fleetKindColor(row.kind)
+  const head = ui.box(
+    {
+      key: "head",
+      w: "full",
+      role: "button",
+      focusable: true,
+      cursor: "pointer",
+      label: clip(row.text, 140),
+      help: open ? undefined : row.text,
+      px: 4,
+      py: 2,
+      radius: 4,
+      gap: 6,
+      align: "center",
+      minW: 0,
+      fill: open ? hex(r, r.palette.alpha(0.05)) : undefined,
+      hover: hex(r, r.palette.alpha(0.06)),
+      onPress: handler(r, () => {
+        if (insp.openRows.has(row.id)) insp.openRows.delete(row.id)
+        else insp.openRows.add(row.id)
+        r.env.commitUi()
+      }),
+      hoverTransition: r.reducedMotion ? "instant" : 0.12,
+    },
+    kids(
+      ui.text(open ? "▾" : "▸", {
+        size: 10,
+        color: r.palette.textBase,
+        opacity: 0.5,
+        w: 10,
+        shrink: false,
+        noWrap: true,
+      }),
+      fleetBadge(r, fleetKindLabel(t, row.kind), {
+        color: kindColor,
+        fill: r.palette.colorAlpha(kindColor, 0.14),
+      }),
+      ui.text(clip(row.text, 140), {
+        size: 11,
+        color: r.palette.textBase,
+        opacity: 0.8,
+        truncate: true,
+        grow: 1,
+        minW: 0,
+      }),
+      Faint(r, clock(row.at), {
+        size: 11,
+        tabular: true,
+        noWrap: true,
+        shrink: false,
+      }),
+    ),
+  )
+  const rowChildren: any[] = [head]
+  if (open) {
+    rowChildren.push(
+      ui.box(
+        {
+          key: "md",
+          w: "full",
+          maxH: 260,
+          scrollY: true,
+          pad: 6,
+          radius: 5,
+          fill: hex(r, r.palette.alpha(0.05)),
+        },
+        [ui.markdown({ key: "markdown", source: row.text, size: 11, selectable: true })],
+      ),
+    )
+  }
+  return ui.col({ key: row.id, w: "full", gap: 2, minW: 0 }, rowChildren)
+}
+
+function fleetDelegationNode(r: RenderCtx, row: FleetDerived["delegations"] extends ReadonlyMap<string, readonly (infer T)[]> ? T : never, index: number): any {
+  const t = r.env.T
+  const linkable = row.childID !== undefined
+  const mark = fleetDelegationMark(row.status)
+  const text = row.childTitle ?? row.description
+  const help = row.result ?? row.prompt ?? row.description
+  const props: any = {
+    key: `delegation:${index}:${row.at}`,
+    w: "full",
+    role: linkable ? "button" : undefined,
+    focusable: linkable,
+    cursor: linkable ? "pointer" : undefined,
+    label: text,
+    help,
+    px: 4,
+    py: 2,
+    radius: 4,
+    gap: 6,
+    align: "center",
+    minW: 0,
+    hover: linkable ? hex(r, r.palette.alpha(0.06)) : undefined,
+    onPress: linkable ? handler(r, () => fleetPin(r, row.childID as string)) : undefined,
+    hoverTransition: r.reducedMotion ? "instant" : 0.12,
+  }
+  return ui.box(
+    props,
+    kids(
+      ui.box(
+        {
+          key: "glyph",
+          w: 16,
+          h: 16,
+          radius: 4,
+          align: "center",
+          justify: "center",
+          shrink: false,
+          fill: hex(r, r.palette.colorAlpha(mark.color, 0.16)),
+        },
+        [ui.text(mark.glyph, { size: 10, color: hex(r, mark.color), noWrap: true })],
+      ),
+      fleetBadge(r, row.agent ?? t("fleet.subagent")),
+      ui.text(text, {
+        size: 11,
+        color: r.palette.textBase,
+        truncate: true,
+        grow: 1,
+        minW: 0,
+        noWrap: true,
+      }),
+      !row.exact
+        ? Faint(r, "≈", { size: 11, help: t("fleet.guessed"), shrink: false, noWrap: true })
+        : null,
+      Faint(r, clock(row.at), {
+        size: 11,
+        tabular: true,
+        noWrap: true,
+        shrink: false,
+      }),
+    ),
+  )
 }

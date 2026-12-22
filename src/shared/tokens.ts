@@ -182,12 +182,14 @@ export function categoryDeltas(
   return rows.map((row, index) => {
     const previous = index > 0 ? rows[index - 1] : undefined
     const headerUnknown = row.headerMissing === true || previous?.headerMissing === true
-    return Object.fromEntries(
-      CATEGORY_ORDER.map((category) => {
-        if (headerUnknown && (category === "system" || category === "tools")) return [category, 0]
-        return [category, row.byCategory[category] - (previous?.byCategory[category] ?? 0)]
-      }),
-    ) as Record<Category, number>
+    const delta = {} as Record<Category, number>
+    for (const category of CATEGORY_ORDER) {
+      delta[category] =
+        headerUnknown && (category === "system" || category === "tools")
+          ? 0
+          : row.byCategory[category] - (previous?.byCategory[category] ?? 0)
+    }
+    return delta
   })
 }
 

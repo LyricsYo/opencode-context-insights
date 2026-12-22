@@ -10,7 +10,6 @@ import type {
   CompactionRow,
   EventKind,
   EventRow,
-  FileOpKind,
   SessionIndex,
   StepTimingRow,
   TimingStats,
@@ -19,15 +18,19 @@ import type {
 } from "../shared/report.ts"
 import { buildToolScan, buildTokenScan, EVENT_KINDS, SLOW_COMMAND_MS } from "../shared/report.ts"
 import type { HeaderSummary } from "../shared/header.ts"
+import {
+  FILE_FILTERS,
+  FILE_SORTS,
+  TOOL_SORTS,
+  isImagePath,
+  type FileFilterKind,
+  type FileSortKind,
+} from "../shared/lists.ts"
 import { LIST_PAGE } from "./paging.ts"
 import { TREND_BAR, TREND_GAP, TREND_HEIGHT } from "./styleMetrics.ts"
 
-export const TOOL_SORTS = ["size", "calls", "name"] as const
-
-export type FileFilterKind = "all" | FileOpKind | "image"
-export type FileSortKind = "count" | "lines" | "latest" | "path" | "name"
-export const FILE_FILTERS: readonly FileFilterKind[] = ["all", "read", "write", "search", "image"]
-export const FILE_SORTS: readonly FileSortKind[] = ["count", "lines", "latest", "path", "name"]
+export { FILE_FILTERS, FILE_SORTS, TOOL_SORTS, isImagePath }
+export type { FileFilterKind, FileSortKind }
 export const COMMAND_FILTERS: readonly CommandFilter[] = ["all", "failed", "slow", "background"]
 export const COMMAND_GLYPH: Record<CommandStatus, { glyph: string; color: string; label: string }> = {
   running: { glyph: "●", color: "#c9a227", label: "cmds.status.running" },
@@ -51,8 +54,6 @@ export function commandDurationColor(ms: number): string | undefined {
   if (ms >= SLOW_COMMAND_MS) return "#c9a227"
   return undefined
 }
-
-export const isImagePath = (path: string): boolean => /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/i.test(path)
 
 export type FilePreviewKind = "html" | "markdown" | "image"
 const PREVIEW_HTML_EXTENSIONS = new Set(["html", "htm"])
@@ -79,6 +80,13 @@ export function filePreviewKind(path: string): FilePreviewKind | undefined {
 export function fileHref(path: string, directory: string): string {
   if (/^([A-Za-z]:[\\/]|\\\\|\/)/.test(path)) return path
   return `${directory.replace(/[\\/]+$/, "")}/${path.replace(/^\.?[\\/]/, "")}`
+}
+
+/** Server file route for a workspace-relative path; used when local workspace reads are unavailable (web/remote). */
+export function workspaceReadPath(relative: string, directory: string): string {
+  const path = relative.replaceAll("\\", "/").split("/").map(encodeURIComponent).join("/")
+  const query = directory === "" ? "" : `?location%5Bdirectory%5D=${encodeURIComponent(directory)}`
+  return `/api/fs/read/${path}${query}`
 }
 
 function normalizeAbsolutePath(path: string): string | undefined {
@@ -524,7 +532,7 @@ export const NO_COST_STATS: ReturnType<typeof import("../shared/cost.ts").buildC
 export const NO_TIMING_STATS: TimingStats = {
   gen: 0, reasoning: 0, text: 0, toolArgs: 0, split: false, genLeftover: 0,
   reasoningBlocks: 0, textBlocks: 0, toolArgBlocks: 0, tool: 0, toolCalls: 0,
-  question: 0, delegation: 0, overhead: 0, wall: 0, ttftSteps: 0, steps: 0,
+  question: 0, delegation: 0, overhead: 0, wall: 0, active: 0, other: 0, ttftSteps: 0, steps: 0,
   output: 0, decoded: 0, rate: 0,
 }
 export const NO_CHILDREN: ReturnType<typeof import("../shared/report.ts").buildChildren> = []

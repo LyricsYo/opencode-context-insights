@@ -1,6 +1,6 @@
 import type { AnalysisToolScan, FleetResponse, SessionAnalysisPayload } from "../shared/analysis.ts"
 import type { Snapshot } from "../shared/estimate.ts"
-import type { FleetDetail, FleetNode } from "../shared/fleet.ts"
+import type { FleetDetail, FleetNode, FleetRow } from "../shared/fleet.ts"
 import type { HeaderDetail, HeaderSummary } from "../shared/header.ts"
 import type { HostInfo } from "../shared/host.ts"
 import { panelMemoryOf, type PanelMemory, type PanelUiState } from "./panelSupport.ts"
@@ -61,6 +61,10 @@ export interface Dataset {
   childrenLoaded?: boolean
   childrenLoading?: boolean
   analysis?: SessionAnalysisPayload
+  /** Compact Overview payload loaded from the host SQLite fast path. */
+  overview?: SessionAnalysisPayload
+  overviewVersion?: number
+  overviewPending?: boolean
   analysisPending?: boolean
   analysisAgain?: boolean
   analysisFailed?: boolean
@@ -85,6 +89,14 @@ export interface FleetState {
   generation?: number
 }
 
+export interface FleetMessagePages {
+  key: string
+  stamp: number
+  pages: Map<number, FleetRow[]>
+  pending: Set<number>
+  failed: boolean
+}
+
 export interface AppState {
   datasets: Map<string, Dataset>
   childrenByParent: Map<string, string[]>
@@ -97,11 +109,13 @@ export interface AppState {
   fleetDetailCache: Map<string, FleetDetail>
   fleetDetailPending: Set<string>
   fleetDetailFailed: Set<string>
+  fleetMessagePages: Map<string, FleetMessagePages>
   priceVersions: Map<string, number>
   priceAt: number
   priceFailedAt: Map<string, number>
   pricePending: Set<string>
   hostInfo?: HostInfo
+  hostServerId?: string
   hostProbed: boolean
   hostProbeFailed: boolean
   hostProbePending: boolean
@@ -128,6 +142,7 @@ export function createState(): AppState {
     fleetDetailCache: new Map(),
     fleetDetailPending: new Set(),
     fleetDetailFailed: new Set(),
+    fleetMessagePages: new Map(),
     priceVersions: new Map(),
     priceAt: 0,
     priceFailedAt: new Map(),
@@ -200,6 +215,7 @@ export interface RuntimeServices {
   Sessions: any
   Models: any
   Server: any
+  Servers?: any
   Layout: any
   Tabs: any
   Toast: any

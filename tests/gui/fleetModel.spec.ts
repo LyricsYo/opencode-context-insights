@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { describe, test } from "vitest"
 import type { FleetNode } from "../../src/shared/fleet.ts"
+import { setUtcOffset } from "../../src/shared/format.ts"
 import {
   fleetAxisLabel,
   fleetDelegationMark,
@@ -69,6 +70,18 @@ describe("fleetAxisLabel", () => {
     assert.match(fleetAxisLabel(at, 60_000), /^11-16 \d{2}:41:07$/)
     assert.match(fleetAxisLabel(at, 3600_000), /^11-16 \d{2}:41$/)
     assert.equal(fleetAxisLabel(at, 8 * 24 * 3600_000), "11-16")
+  })
+
+  test("uses the installed client UTC offset", () => {
+    const at = Date.UTC(2026, 10, 16, 18, 41, 7)
+    setUtcOffset(() => 8 * 3600)
+    try {
+      assert.equal(fleetAxisLabel(at, 60_000), "11-17 02:41:07")
+      assert.equal(fleetAxisLabel(at, 3600_000), "11-17 02:41")
+      assert.equal(fleetAxisLabel(at, 8 * 24 * 3600_000), "11-17")
+    } finally {
+      setUtcOffset()
+    }
   })
 })
 
