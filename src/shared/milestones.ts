@@ -52,10 +52,18 @@ interface FlagEntry {
 }
 
 function lastAtOrBefore(rows: readonly MilestoneRow[], at: number): MilestoneRow | undefined {
+  let low = 0
+  let high = rows.length - 1
   let candidate: MilestoneRow | undefined
-  for (const row of rows) {
-    if (row.at <= at) candidate = row
-    else break
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    const row = rows[middle]
+    if (row.at <= at) {
+      candidate = row
+      low = middle + 1
+    } else {
+      high = middle - 1
+    }
   }
   return candidate
 }

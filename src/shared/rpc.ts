@@ -16,11 +16,11 @@ const sessionInput = {
   additionalProperties: false,
 } as const
 
-const sessionWorkspaceInput = {
-  type: "object",
-  properties: { sessionID: { type: "string" }, workspace: { type: "string" } },
-  required: ["sessionID"],
-  additionalProperties: false,
+const chunkProperties = {
+  part: { type: "string" },
+  key: { type: "string" },
+  offset: { type: "number" },
+  limit: { type: "number" },
 } as const
 
 const scopeProperties = {
@@ -79,13 +79,26 @@ export const ContextRpc = Rpc.define({
           workspace: { type: "string" },
           mode: { type: "string" },
           messages: { type: "array" },
+          turnTotal: { type: "number" },
         },
         required: ["sessionID", "mode", "messages"],
         additionalProperties: false,
       } as const,
       output: { type: "object" } as const,
     },
-    analyze: {
+    hydrate: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
+      output: { type: "object" } as const,
+    },
+    overview: {
       input: {
         type: "object",
         properties: {
@@ -98,8 +111,88 @@ export const ContextRpc = Rpc.define({
       } as const,
       output: { type: "object" } as const,
     },
+    analyze: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          children: { type: "array" },
+          ...chunkProperties,
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
+      output: { type: "object" } as const,
+    },
     toolScan: {
-      input: sessionWorkspaceInput,
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          recent: { type: "number" },
+          ...chunkProperties,
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
+      output: { type: "object" } as const,
+    },
+    fileList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          recent: { type: "number" },
+          stepID: { type: "string" },
+          query: { type: "string" },
+          filter: { type: "string" },
+          sort: { type: "string" },
+          offset: { type: "number" },
+          limit: { type: "number" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
+      output: { type: "object" } as const,
+    },
+    fileOps: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          recent: { type: "number" },
+          path: { type: "string" },
+          stepID: { type: "string" },
+          offset: { type: "number" },
+          limit: { type: "number" },
+        },
+        required: ["sessionID", "path"],
+        additionalProperties: false,
+      } as const,
+      output: { type: "object" } as const,
+    },
+    commandList: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          workspace: { type: "string" },
+          recent: { type: "number" },
+          stepID: { type: "string" },
+          filter: { type: "string" },
+          sort: { type: "string" },
+          query: { type: "string" },
+          program: { type: "string" },
+          offset: { type: "number" },
+          limit: { type: "number" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
       output: { type: "object" } as const,
     },
     browser: {
@@ -110,6 +203,10 @@ export const ContextRpc = Rpc.define({
           query: { type: "string" },
           flat: { type: "boolean" },
           openCategory: { type: "string" },
+          focus: { type: "string" },
+          sort: { type: "string" },
+          offset: { type: "number" },
+          limit: { type: "number" },
         },
         required: ["sessionID", "includeStep", "headerState"],
         additionalProperties: false,
@@ -161,7 +258,16 @@ export const ContextRpc = Rpc.define({
       output: { type: "object" } as const,
     },
     fleetDetail: {
-      input: sessionInput,
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          offset: { type: "number" },
+          limit: { type: "number" },
+        },
+        required: ["sessionID"],
+        additionalProperties: false,
+      } as const,
       output: { type: "object" } as const,
     },
   },

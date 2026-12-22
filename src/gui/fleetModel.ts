@@ -1,4 +1,5 @@
 import { LEAD_HUE, familyHue, type FleetLink, type FleetNode } from "../shared/fleet.ts"
+import { localTimeParts } from "../shared/format.ts"
 import { CATEGORY_COLOR } from "./colors.ts"
 import { SECTION_SCROLL_MAX } from "./styleMetrics.ts"
 
@@ -36,13 +37,13 @@ export const FLEET_TIMELINE_CHROME_H = 76
 export const FLEET_BODY_MAX_H = SECTION_SCROLL_MAX - FLEET_TIMELINE_CHROME_H
 
 export function fleetAxisLabel(at: number, span: number): string {
-  const date = new Date(at)
+  const local = localTimeParts(at)
   const pad = (value: number) => String(value).padStart(2, "0")
-  const day = `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  const day = `${pad(local.month)}-${pad(local.day)}`
   if (span < 10 * 60_000) {
-    return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+    return `${day} ${pad(local.hour)}:${pad(local.minute)}:${pad(local.second)}`
   }
-  if (span < 7 * 24 * 3600_000) return `${day} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  if (span < 7 * 24 * 3600_000) return `${day} ${pad(local.hour)}:${pad(local.minute)}`
   return day
 }
 

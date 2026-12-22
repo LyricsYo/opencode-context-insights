@@ -21,7 +21,7 @@ import {
   type TokenTurnRow,
   type TurnTimingRow,
 } from "../shared/report.ts"
-import type { AnalysisToolScan } from "../shared/analysis.ts"
+import type { AnalysisToolScan, SessionAnalysisPayload } from "../shared/analysis.ts"
 import {
   NO_CHILDREN,
   NO_COMPACTIONS,
@@ -62,6 +62,7 @@ export interface SessionBase {
   readonly tokenView?: StepComposition
   readonly tokenStats?: SessionTokenStats
   readonly timing: TimingStats
+  readonly timingSummary?: SessionAnalysisPayload["timingSummary"]
   readonly stepTiming: readonly StepTimingRow[]
   readonly turnTiming: readonly TurnTimingRow[]
   readonly compactions: readonly CompactionRow[]
@@ -72,6 +73,8 @@ export interface SessionBase {
   readonly lastAgent?: string
   readonly topTools: SessionIndex["scan"]["tools"]
   readonly costStats: CostStats
+  readonly toolCallCount: number
+  readonly stepCount: number
   readonly eventCounts: SessionIndex["eventCounts"]
   readonly eventTotal: number
   readonly commandCount: number
@@ -79,11 +82,19 @@ export interface SessionBase {
   readonly modelReplies: number
 }
 
-export function indexOf(rt: Runtime, ds: Dataset, view: PanelView): SessionIndex {
+function selectedAnalysisOf(ds: Dataset, view: PanelView): SessionAnalysisPayload | undefined {
+  return view === "fleet" ? ds.analysis : view === "overview" && ds.overview !== undefined ? ds.overview : ds.analysis
+}
+
+export function indexOf(_rt: Runtime, ds: Dataset, view: PanelView): SessionIndex {
   if (view === "fleet") return NO_SESSION_INDEX
-  const analysis = ds.analysis
+  const analysis = selectedAnalysisOf(ds, view)
   if (analysis === undefined) return NO_SESSION_INDEX
-  const key = `${rt.state.rev.data}|${analysis.revision}|${analysis.priceVersion}|${ds.analysisVersion ?? 0}`
+  // Global revision bumps (usage updates, header/snapshot loads) do not change the analysis.
+  const version =
+    view === "overview" && ds.overview !== undefined ? (ds.overviewVersion ?? 0) : (ds.analysisVersion ?? 0)
+  const source = view === "overview" && ds.overview !== undefined ? "o" : "a"
+  const key = `${source}|${analysis.revision}|${analysis.priceVersion}|${version}`
   const cached = ds.cache.index as { key?: string; value?: SessionIndex } | undefined
   if (cached?.key === key && cached.value !== undefined) return cached.value
   const value: SessionIndex = {
@@ -147,7 +158,7 @@ export function childrenOf(rt: Runtime, ds: Dataset): ChildRow[] {
     if (child?.info !== undefined) infos.push(child.info)
   }
   const rows = buildChildren(infos, ds.id)
-  const costs = ds.analysis?.childCosts
+  const costs = ds.overview?.childCosts ?? ds.analysis?.childCosts
   if (costs === undefined) return rows
   const infoById = new Map(infos.map((info) => [info.id, info]))
   return rows.map((row) => {
@@ -156,34 +167,60 @@ export function childrenOf(rt: Runtime, ds: Dataset): ChildRow[] {
   })
 }
 
+export function analysisKeyOf(analysis: SessionAnalysisPayload | undefined, version: number | undefined): string {
+  return analysis === undefined
+    ? "-"
+    : `${analysis.revision}:${analysis.priceVersion}:${analysis.messageCount}:${version ?? 0}`
+}
+
+export function browserBaseKeyOf(
+  analysis: SessionAnalysisPayload | undefined,
+  version: number | undefined,
+  directory: string,
+): string {
+  return ["browser", analysisKeyOf(analysis, version), directory].join("|")
+}
+
 export function sessionBaseOf(rt: Runtime, ds: Dataset, view: PanelView): SessionBase {
-  const analysis = ds.analysis
-  const toolScan =
-    ds.toolScan !== undefined && ds.toolScan.revision === ds.revision ? ds.toolScan : undefined
-  const analysisKey =
-    analysis === undefined
-      ? "-"
-      : `${analysis.revision}:${analysis.priceVersion}:${analysis.messageCount}:${ds.analysisVersion ?? 0}`
-  const key = [
-    view,
-    rt.state.rev.data,
-    rt.state.rev.structure,
-    rt.state.rev.settle,
-    analysisKey,
-    toolScan === undefined ? "t-" : `t${toolScan.revision}`,
-    ds.directory,
-    ds.childrenLoaded ? 1 : 0,
-    ds.children?.length ?? 0,
-  ].join("|")
+  const usingOverview = view === "overview" && ds.overview !== undefined
+  const analysis = selectedAnalysisOf(ds, view)
+  const sourceVersion = usingOverview ? ds.overviewVersion : ds.analysisVersion
+  // Keep the last scan visible while a newer revision's scan loads; it is replaced in place.
+  const toolScan = view === "browser" ? ds.toolScan : ds.toolScan !== undefined && ds.toolScan.revision === ds.revision ? ds.toolScan : undefined
+  const analysisKey = `${usingOverview ? "o" : "a"}:${analysisKeyOf(analysis, sourceVersion)}`
+  // Details models only depend on the analysis (plus workspace); unrelated live-event revisions
+  // must not invalidate their caches and force a synchronous rebuild inside the draw slice.
+  const key =
+    view === "browser"
+      ? browserBaseKeyOf(analysis, ds.analysisVersion, ds.directory)
+      : [
+          view,
+          rt.state.rev.data,
+          rt.state.rev.structure,
+          rt.state.rev.settle,
+          analysisKey,
+          ds.directory,
+          ds.childrenLoaded ? 1 : 0,
+          ds.children?.length ?? 0,
+        ].join("|")
   const cached = ds.cache.base as { key?: string; value?: SessionBase } | undefined
-  if (cached?.key === key && cached.value !== undefined) return cached.value
+  if (cached?.key === key && cached.value !== undefined) {
+    if (cached.value.toolScan === toolScan) return cached.value
+    const value = { ...cached.value, toolScan }
+    ds.cache.base = { key, value }
+    return value
+  }
 
   const index = indexOf(rt, ds, view)
   const steps = view === "fleet" ? NO_SESSION_INDEX.steps : index.steps
   const stepByID = new Map(steps.map((row) => [row.id, row]))
   const latest = steps[steps.length - 1]
   const latestDone =
-    view === "fleet" || analysis?.latestDoneId === undefined ? undefined : stepByID.get(analysis.latestDoneId)
+    view === "fleet"
+      ? undefined
+      : analysis?.latestDoneId === undefined
+        ? analysis?.latestStep
+        : (stepByID.get(analysis.latestDoneId) ?? analysis.latestStep)
   const events = view === "browser" ? (analysis?.events ?? NO_EVENTS) : NO_EVENTS
   const tokenSteps = view === "fleet" ? NO_TOKEN_SCAN.steps : (analysis?.tokenSteps ?? NO_TOKEN_SCAN.steps)
   const tools =
@@ -203,6 +240,7 @@ export function sessionBaseOf(rt: Runtime, ds: Dataset, view: PanelView): Sessio
   const stepTiming = view === "browser" ? (analysis?.stepTiming ?? NO_STEP_TIMING) : NO_STEP_TIMING
   const turnTiming = view === "browser" ? (analysis?.turnTiming ?? NO_TURN_TIMING) : NO_TURN_TIMING
   const timing = view === "overview" ? (analysis?.timing ?? NO_TIMING_STATS) : NO_TIMING_STATS
+  const timingSummary = view === "browser" ? analysis?.timingSummary : undefined
   const compactions = view === "browser" ? (analysis?.compactions ?? NO_COMPACTIONS) : NO_COMPACTIONS
   const children: readonly ChildRow[] = view === "overview" ? childrenOf(rt, ds) : NO_CHILDREN
   let childrenCost: SessionBase["childrenCost"]
@@ -229,12 +267,7 @@ export function sessionBaseOf(rt: Runtime, ds: Dataset, view: PanelView): Sessio
       childrenCost = { total, estimated, reported }
     }
   }
-  let sessionSpan = 0
-  if (steps.length > 0) {
-    const first = steps[0]
-    const last = steps[steps.length - 1]
-    sessionSpan = Math.max(0, last.at + (last.duration ?? 0) - first.at)
-  }
+  const sessionSpan = view === "fleet" ? 0 : (analysis?.sessionSpan ?? 0)
   const lastAgent = view === "fleet" ? undefined : analysis?.lastAgent
   const topTools =
     view === "fleet"
@@ -263,6 +296,7 @@ export function sessionBaseOf(rt: Runtime, ds: Dataset, view: PanelView): Sessio
     tokenView,
     tokenStats,
     timing,
+    ...(timingSummary === undefined ? {} : { timingSummary }),
     stepTiming,
     turnTiming,
     compactions,
@@ -272,6 +306,8 @@ export function sessionBaseOf(rt: Runtime, ds: Dataset, view: PanelView): Sessio
     lastAgent,
     topTools,
     costStats,
+    toolCallCount: view === "overview" ? (analysis?.toolCallCount ?? 0) : 0,
+    stepCount: analysis?.stepCount ?? steps.length,
     eventCounts: index.eventCounts,
     eventTotal: index.eventTotal,
     commandCount: analysis?.commandCount ?? 0,

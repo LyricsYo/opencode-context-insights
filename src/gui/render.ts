@@ -1,3 +1,4 @@
+import { resolveTransparentImage } from "./charts.ts"
 import { ui } from "./host.ts"
 import type { Env } from "./env.ts"
 import { parseHex, toHex, type Palette } from "./palette.ts"
@@ -59,7 +60,15 @@ export function recordScroll(r: RenderCtx, key: string, event: any): void {
 export function recordViewScroll(r: RenderCtx, view: PanelView, event: any): void {
   const top = Number(event?.y)
   if (!Number.isFinite(top)) return
-  r.env.memory(r.sessionId).scroll.set(view, Math.max(0, top))
+  const y = Math.max(0, top)
+  r.env.memory(r.sessionId).scroll.set(view, y)
+  // Files/Commands below the fold stay lazy until the user actually scrolls Details.
+  if (view !== "browser" || y <= 0 || r.ds.cache.toolScanRequested === true) {
+    return
+  }
+  if (r.ds.revision <= 0) return
+  r.ds.cache.toolScanRequested = true
+  r.env.fire()
 }
 
 /** Ask the Details tab's Browser marker to scroll into view on its next build. `below` is for callers above the Browser section. */
@@ -113,7 +122,7 @@ export function colorWithAlpha(r: RenderCtx, color: string, pct: number): any {
   return ui.hex(r.palette.colorAlpha(color, pct))
 }
 
-export function Card(r: RenderCtx, props: { key?: string; pad?: number; gap?: number }, ...children: any[]): any {
+export function Card(r: RenderCtx, props: { key?: string; pad?: number; gap?: number; minH?: number }, ...children: any[]): any {
   return ui.frame(
     {
       key: props.key,
@@ -121,6 +130,7 @@ export function Card(r: RenderCtx, props: { key?: string; pad?: number; gap?: nu
       pad: props.pad ?? 10,
       px: 12,
       gap: props.gap ?? 8,
+      minH: props.minH,
       radius: 8,
       border: hex(r, r.palette.borderSoft),
       borderWidth: 1,
@@ -132,7 +142,7 @@ export function Card(r: RenderCtx, props: { key?: string; pad?: number; gap?: nu
 
 export function Section(
   r: RenderCtx,
-  props: { title: string; hint?: string; actions?: any[]; toolbar?: any[]; scroll?: boolean; maxH?: number; onScroll?: any; key?: string },
+  props: { title: string; hint?: string; actions?: any[]; toolbar?: any[]; scroll?: boolean; maxH?: number; onScroll?: any; key?: string; minH?: number },
   ...children: any[]
 ): any {
   const header = ui.row(
@@ -160,7 +170,7 @@ export function Section(
     : kids(...children)
   return Card(
     r,
-    { key: props.key },
+    { key: props.key, minH: props.minH },
     header,
     ...(props.toolbar !== undefined && props.toolbar.length > 0 ? [ui.row({ w: "full", gap: 6, align: "center", wrap: true }, kids(...props.toolbar))] : []),
     ...(Array.isArray(body) ? body : [body]),
@@ -475,30 +485,194 @@ export function SelectControl(
   })
 }
 
-export function ScrollList(
-  r: RenderCtx,
-  props: { key?: string; maxH?: number; onScroll?: (event: any) => void; gap?: number; scrollX?: boolean },
-  ...children: any[]
-): any {
+export interface ListScrollState {
+  frac: number
+  target?: number
+  visible: { first: number; last: number }
+  maxY?: number
+  drag?: { offset: number }
+  rev: number
+}
+
+export function listScrollStateOf(ds: Dataset, key: string): ListScrollState {
+  let map = ds.cache.listScrolls as Map<string, ListScrollState> | undefined
+  if (map === undefined) {
+    map = new Map()
+    ds.cache.listScrolls = map
+  }
+  let state = map.get(key)
+  if (state === undefined) {
+    state = { frac: 0, visible: { first: 0, last: 0 }, rev: 0 }
+    map.set(key, state)
+    // shortcut: keep list scroll state for the last 64 rendered keys; older keys start at the top.
+    if (map.size > 64) map.delete(map.keys().next().value as string)
+  }
+  return state
+}
+
+export function listScrollStampOf(ds: Dataset, key: string): string {
+  const state = listScrollStateOf(ds, key)
+  return `${state.rev}:${Math.round(state.frac * 200)}:${state.target ?? ""}:${state.visible.first}:${state.visible.last}`
+}
+
+export function setListScrollTarget(ds: Dataset, key: string, target: number): void {
+  const state = listScrollStateOf(ds, key)
+  if (state.target === target) return
+  state.target = target
+  state.rev += 1
+}
+
+/** Reset the remembered offset when the list's sort/filter key changes. */
+export function resetListScroll(ds: Dataset, key: string): void {
+  const state = listScrollStateOf(ds, key)
+  state.frac = 0
+  state.target = 0
+  state.visible = { first: 0, last: 0 }
+  state.maxY = undefined
+  state.rev += 1
+}
+
+function scheduleListThumb(r: RenderCtx, stateKey: string): void {
+  const timers = r.ds.timers as Record<string, any>
+  const timerKey = `listScroll:${stateKey}`
+  if (timers[timerKey] !== undefined) return
+  timers[timerKey] = setTimeout(() => {
+    timers[timerKey] = undefined
+    if (r.env.state.revoked) return
+    const state = listScrollStateOf(r.ds, stateKey)
+    state.rev += 1
+    r.env.fire()
+  }, 40)
+}
+
+export interface ScrollListProps {
+  key?: string
+  /** Stable key for scroll position/drag state when `key` changes (e.g. jump generation). */
+  stateKey?: string
+  maxH?: number
+  height?: number
+  gap?: number
+  count: number
+  rowHeight?: number
+  version: string | number
+  renderRow: (index: number) => any
+  rowKey?: (index: number) => string
+  overflow?: boolean
+  onScroll?: (event: any) => void
+}
+
+export function ScrollList(r: RenderCtx, props: ScrollListProps): any {
   const key = props.key
-  return ui.col(
-    {
-      key,
-      w: "full",
-      maxH: props.maxH ?? 420,
-      scrollY: true,
-      scrollX: props.scrollX === true,
-      onScroll:
-        props.onScroll !== undefined || key !== undefined
-          ? handler(r, (event: any) => {
-              if (key !== undefined) recordScroll(r, key, event)
-              props.onScroll?.(event)
-            })
-          : undefined,
-      gap: props.gap ?? 2,
-    },
-    kids(...children),
-  )
+  const stateKey = props.stateKey ?? key ?? "list"
+  const state = listScrollStateOf(r.ds, stateKey)
+  const maxH = props.maxH ?? 420
+  const gap = props.gap ?? 2
+  const rowHeight = props.rowHeight ?? 20
+  const count = Math.max(0, Math.floor(props.count))
+  const estimated = count <= 0 ? 0 : count * rowHeight + Math.max(0, count - 1) * gap
+  const height = Math.max(1, props.height ?? Math.min(maxH, estimated))
+  const actualMaxY = state.maxY === undefined ? Math.max(0, estimated - height) : state.maxY
+  const overflow = props.overflow === true || estimated > height + 0.5 || actualMaxY > 0.5
+  const contentHeight = height + Math.max(0, actualMaxY)
+  const thumbH = overflow ? Math.max(24, Math.min(height, height * (height / Math.max(height + 1, contentHeight)))) : 0
+  const thumbTop = overflow ? Math.max(0, Math.min(height - thumbH, state.frac * (height - thumbH))) : 0
+
+  const applyTrackY = (trackY: number, offset: number, dragging: boolean): void => {
+    const travel = Math.max(1, height - thumbH)
+    const frac = Math.max(0, Math.min(1, (trackY - offset) / travel))
+    const target = count <= 1 ? 0 : Math.round(frac * (count - 1))
+    if (Math.abs(state.frac - frac) < 0.0005 && state.target === target) return
+    state.frac = frac
+    state.target = target
+    state.rev += 1
+    if (dragging) state.drag = state.drag ?? { offset }
+    r.env.fire()
+  }
+
+  const onPointerDown = (event: any): void => {
+    const ny = typeof event?.ny === "number" ? Math.max(0, Math.min(1, event.ny)) : 0
+    const trackY = ny * height
+    const inside = trackY >= thumbTop && trackY <= thumbTop + thumbH
+    const offset = inside ? trackY - thumbTop : thumbH / 2
+    state.drag = { offset }
+    applyTrackY(trackY, offset, true)
+  }
+
+  const onPointerMove = (event: any): void => {
+    const drag = state.drag
+    if (drag === undefined) return
+    if (typeof event?.buttons === "number" && (event.buttons & 1) === 0) return
+    const ny = typeof event?.ny === "number" ? Math.max(0, Math.min(1, event.ny)) : 0
+    applyTrackY(ny * height, drag.offset, true)
+  }
+
+  const onPointerUp = (): void => {
+    if (state.drag === undefined) return
+    state.drag = undefined
+  }
+
+  const transparent = overflow ? resolveTransparentImage(r) : undefined
+  const list = ui.virtualList({
+    key: key !== undefined ? `${key}:rows` : undefined,
+    w: "full",
+    h: height,
+    pr: overflow ? 10 : 0,
+    gap,
+    count,
+    estimatedRowHeight: rowHeight,
+    version: props.version,
+    ...(props.rowKey === undefined ? {} : { rowKey: props.rowKey }),
+    renderRow: (index: number) => props.renderRow(index),
+    ...(state.target === undefined ? {} : { scrollToIndex: state.target }),
+    onScroll: handler(r, (event: any) => {
+      const maxY = Number(event?.maxY)
+      if (Number.isFinite(maxY)) state.maxY = Math.max(0, maxY)
+      let frac: number | undefined
+      if (typeof event?.fy === "number" && Number.isFinite(event.fy)) frac = Math.max(0, Math.min(1, event.fy))
+      else if (typeof event?.y === "number" && typeof event?.maxY === "number" && event.maxY > 0) {
+        frac = Math.max(0, Math.min(1, event.y / event.maxY))
+      }
+      if (frac !== undefined && Math.abs(frac - state.frac) > 0.0005) {
+        state.frac = frac
+        if (state.drag === undefined) state.target = undefined
+        scheduleListThumb(r, stateKey)
+      }
+      props.onScroll?.(event)
+    }),
+    onVisibleRows: handler(r, (event: any) => {
+      const first = typeof event?.first === "number" ? Math.max(0, event.first) : 0
+      const last = typeof event?.last === "number" ? Math.max(first, event.last) : first
+      if (state.visible.first === first && state.visible.last === last) return
+      state.visible = { first, last }
+      state.rev += 1
+      r.env.fire()
+    }),
+  })
+
+  const track = overflow
+    ? [
+        ui.box({ key: `${stateKey}-track`, pin: { right: 0, top: 0 }, w: 10, h: height, radius: 5, fill: hex(r, r.palette.alpha(0.05)) }, []),
+        ui.box({ key: `${stateKey}-thumb`, pin: { right: 3, top: thumbTop }, w: 4, h: thumbH, radius: 2, fill: hex(r, r.palette.alpha(0.28)) }, []),
+        ui.surface(
+          {
+            key: `${stateKey}-scroll-track`,
+            pin: { right: 0, top: 0 },
+            w: 10,
+            h: height,
+            image: transparent?.id,
+            fit: "fill",
+            focusable: false,
+            cursor: "pointer",
+            onPointerDown: handler(r, onPointerDown),
+            onPointerMove: handler(r, onPointerMove),
+            onPointerUp: handler(r, onPointerUp),
+          },
+          undefined,
+        ),
+      ]
+    : []
+
+  return ui.box({ key, w: "full", h: height }, kids(list, ...track))
 }
 
 export function rowText(r: RenderCtx, left: any, right: any, key?: string): any {

@@ -16,18 +16,41 @@ export function percent2(value: number, total: number): string {
   return total > 0 ? `${((value / total) * 100).toFixed(2)}%` : "—"
 }
 
+export type UtcOffsetAt = (at: number) => number
+
+const localOffsetAt: UtcOffsetAt = (at) => -new Date(at).getTimezoneOffset() * 60
+let utcOffsetAt: UtcOffsetAt = localOffsetAt
+
+/** Install the client's UTC offset in seconds (e.g. System.UtcOffset) for displayed times. */
+export function setUtcOffset(resolver?: UtcOffsetAt): void {
+  utcOffsetAt = resolver ?? localOffsetAt
+}
+
+const pad2 = (value: number) => String(value).padStart(2, "0")
+
+/** Wall-clock fields of `at` in the installed client time zone. */
+export function localTimeParts(at: number) {
+  const date = new Date(at + utcOffsetAt(at) * 1000)
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+    hour: date.getUTCHours(),
+    minute: date.getUTCMinutes(),
+    second: date.getUTCSeconds(),
+  }
+}
+
 /** Local date and time, e.g. 11-16 09:41; use stamp() when the year matters. */
 export function clock(at: number): string {
-  const date = new Date(at)
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+  const part = localTimeParts(at)
+  return `${pad2(part.month)}-${pad2(part.day)} ${pad2(part.hour)}:${pad2(part.minute)}`
 }
 
 /** Full local date and time, e.g. 2026-11-13 09:41:07. */
 export function stamp(at: number): string {
-  const date = new Date(at)
-  const pad = (value: number) => String(value).padStart(2, "0")
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+  const part = localTimeParts(at)
+  return `${part.year}-${pad2(part.month)}-${pad2(part.day)} ${pad2(part.hour)}:${pad2(part.minute)}:${pad2(part.second)}`
 }
 
 export function span(ms: number | undefined): string {

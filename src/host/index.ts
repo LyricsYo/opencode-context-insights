@@ -9,15 +9,21 @@ import type {
   AnalysisRequest,
   BrowserDetailRequest,
   BrowserRequest,
+  CommandListRequest,
   CommandOutputRequest,
+  FileListRequest,
+  FileOpsRequest,
   FleetDetailRequest,
   FleetRequest,
+  HydrateRequest,
   IngestRequest,
   StepBriefRequest,
+  ToolScanRequest,
 } from "../shared/analysis.ts"
 import { HEADER_STORAGE_VERSION } from "./headers/schema.ts"
 import { createHeaderStore } from "./headers/store.ts"
 import { createSnapshotStore } from "./snapshots.ts"
+import { readSqliteTranscript } from "./sqlite.ts"
 
 const HEADERS_MANY_CONCURRENCY = 8
 
@@ -48,6 +54,7 @@ export default Plugin.define({
       headers,
       priceBook: cachedPriceBook,
       priceVersion: priceBookVersion,
+      transcript: (sessionID) => readSqliteTranscript(sessionID, { channel: ctx.app.channel }),
     })
 
     await ctx.session.hook("context", async (event) => {
@@ -112,8 +119,13 @@ export default Plugin.define({
         return safeJson({ headers: Object.fromEntries(entries) })
       },
       ingest: async (input) => analysis.ingest(input as IngestRequest),
+      hydrate: async (input) => analysis.hydrate(input as HydrateRequest),
+      overview: async (input) => analysis.overview(input as AnalysisRequest),
       analyze: async (input) => analysis.analyze(input as AnalysisRequest),
-      toolScan: async (input) => analysis.toolScan(input as { sessionID: string; workspace?: string }),
+      toolScan: async (input) => analysis.toolScan(input as ToolScanRequest),
+      fileList: async (input) => analysis.fileList(input as FileListRequest),
+      fileOps: async (input) => analysis.fileOps(input as FileOpsRequest),
+      commandList: async (input) => analysis.commandList(input as CommandListRequest),
       browser: async (input) => analysis.browser(input as BrowserRequest),
       browserDetail: async (input) => analysis.browserDetail(input as BrowserDetailRequest),
       brief: async (input) => analysis.brief(input as StepBriefRequest),

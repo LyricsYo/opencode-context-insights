@@ -1,9 +1,12 @@
 import type { BrowserResponse } from "../../shared/analysis.ts"
-import type { Category } from "../../shared/estimate.ts"
+import { browserGroupCount, type BrowserPageEntry } from "../../shared/browser.ts"
+import { CATEGORY_ORDER, type Category } from "../../shared/estimate.ts"
+import { browserFocusIds, browserPageOf } from "../../shared/lists.ts"
 import {
   clock,
   EVENT_KINDS,
   fmt,
+  groupDeltas,
   percent,
   span,
   stamp,
@@ -19,20 +22,25 @@ import {
   browserDetailStatusOf,
   browserDetailOf,
   commandOutputOf,
+  commandListRowOf,
   ensureBrowser,
   ensureBrowserDetails,
+  ensureCommandList,
   ensureCommandOutput,
-  ensureToolScan,
+  ensureFileList,
+  ensureFileOps,
+  fileListRowOf,
+  fileOpsViewOf,
   retryBrowser,
   retryBrowserDetail,
   retryCommandOutput,
   retryHeader,
-  retryToolScan,
+  retryListScans,
   spawnTask,
+  type FileOpsView,
 } from "../data.ts"
 import { fileHref } from "../env.ts"
 import { ui } from "../host.ts"
-import { nextLimit, nearScrollBottom, LIST_PAGE } from "../paging.ts"
 import {
   COMMAND_FILTERS,
   COMMAND_GLYPH,
@@ -61,24 +69,24 @@ import {
   handler,
   hex,
   kids,
+  listScrollStampOf,
+  listScrollStateOf,
   requestBrowserJump,
+  resetListScroll,
+  setListScrollTarget,
   type RenderCtx,
 } from "../render.ts"
 import {
   browserDetailInputOf,
-  browserFocusMatch,
-  browserDerivedOf,
   browserRequestKeyOf,
   browserRequestOf,
   browserScopeInput,
   browserScopeKeyOf,
-  commandsDerivedOf,
+  commandAttentionOf,
   deltaBaseOf,
   eventAtOf,
   eventLabelOf,
   filteredEventsOf,
-  filesDerivedOf,
-  messageOrderFor,
   scopeOf,
   stepOptionsFor,
   stepStampsFor,
@@ -91,7 +99,6 @@ import {
   bumpLocalRevision,
   localRevision,
   renderBrowserRow,
-  richModeOf,
   wireCommandQueryEditor,
 } from "../detailsParts.ts"
 import { renderTimingTrendSection, renderTrendSection } from "./trends.ts"
@@ -101,8 +108,7 @@ const DETAILS_LIST_ROW_H = 20
 const DETAILS_LIST_GAP = 2
 const DETAILS_LIST_MAX_H = 10 * DETAILS_LIST_ROW_H + 9 * DETAILS_LIST_GAP
 
-function cardVersion(r: RenderCtx, base: SessionBase, extra: unknown): string {
-  const rev = r.env.state.rev
+function cardVersionOf(r: RenderCtx, baseKey: string | undefined, extra: unknown): string {
   const localeId = r.env.services.I18n?.Locale?.().id ?? "en"
   return JSON.stringify([
     r.sessionId,
@@ -111,12 +117,13 @@ function cardVersion(r: RenderCtx, base: SessionBase, extra: unknown): string {
     r.width,
     r.dark ? 1 : 0,
     r.reducedMotion ? 1 : 0,
-    base.key,
-    rev.structure,
-    rev.settle,
-    rev.data,
+    ...(baseKey === undefined ? [] : [baseKey]),
     extra,
   ])
+}
+
+function cardVersion(r: RenderCtx, base: SessionBase, extra: unknown): string {
+  return cardVersionOf(r, base.key, extra)
 }
 
 function expandedSetOf(r: RenderCtx): Set<string> {
@@ -258,36 +265,46 @@ function checkFileExistence(r: RenderCtx, path: string): void {
         if (list === undefined || list.length === 0) break
         const batch = list.splice(0, list.length)
         let dirty = false
-        for (const item of batch) {
+        for (let start = 0; start < batch.length; start += 8) {
           if (state.revoked) return
-          const href = fileHref(item, directory)
-          let exists = false
-          try {
-            let done = false
-            try {
-              const relative = r.env.services.Workspace.Relative(href, directory)
-              if (typeof relative === "string" && relative !== "") {
-                const stat = await r.env.services.Workspace.StatAsync(relative)
-                exists = stat?.exists === true
-                done = true
+          const chunk = batch.slice(start, start + 8)
+          const results = await Promise.all(
+            chunk.map(async (item) => {
+              const href = fileHref(item, directory)
+              try {
+                let exists = false
+                let done = false
+                try {
+                  const relative = r.env.services.Workspace.Relative(href, directory)
+                  if (typeof relative === "string" && relative !== "") {
+                    const stat = await r.env.services.Workspace.StatAsync(relative)
+                    exists = stat?.exists === true
+                    done = true
+                  }
+                } catch {
+                  done = false
+                }
+                if (!done) {
+                  exists = r.env.services.Links.Exists({ href, exact: true, sessionId }) === true
+                }
+                return { item, exists }
+              } catch {
+                // The check failed; let a later render retry it.
+                state.fileChecks.get(sessionId)?.delete(item)
+                return undefined
               }
-            } catch {
-              done = false
-            }
-            if (!done) {
-              exists = r.env.services.Links.Exists({ href, exact: true, sessionId }) === true
-            }
-          } catch {
-            // The check failed; let a later render retry it.
-            state.fileChecks.get(sessionId)?.delete(item)
-            continue
+            }),
+          )
+          if (state.revoked) return
+          for (const result of results) {
+            if (result === undefined) continue
+            const current = state.fileMissing.get(sessionId)
+            if (current?.get(result.item) === result.exists) continue
+            const next = new Map<string, boolean>(current ?? [])
+            next.set(result.item, result.exists)
+            state.fileMissing.set(sessionId, next)
+            dirty = true
           }
-          const current = state.fileMissing.get(sessionId)
-          if (current?.get(item) === exists) continue
-          const next = new Map<string, boolean>(current ?? [])
-          next.set(item, exists)
-          state.fileMissing.set(sessionId, next)
-          dirty = true
         }
         if (dirty) bumpLocalRevision(r, "files")
       }
@@ -586,17 +603,15 @@ function fileRow(
   stamps: Map<string, { turn: number; step: number }>,
   file: FileRow,
   missingMap: ReadonlyMap<string, boolean> | undefined,
+  opsView: { readonly rows: readonly FileRow["ops"][number][]; readonly total: number; readonly pending: boolean; readonly failed: boolean },
 ): any {
   const t = r.env.T
   const glyph = fileGlyphOf(file.path)
   const parts = splitFilePath(file.path)
   const open = r.ui.fileOpen === file.path
-  const seenFiles = seenSetOf(r, "seenFiles", 32)
-  if (open) markSeen(seenFiles, file.path, 32)
-  const keepOps = open || seenFiles.has(file.path)
   const missing = missingMap?.get(file.path) === false
   const previewable = !missing && previewableFile(file.path)
-  const toggle = () => applyUi(r, { fileOpen: open ? undefined : file.path, fileOpsLimit: LIST_PAGE })
+  const toggle = () => applyUi(r, { fileOpen: open ? undefined : file.path, fileOpsLimit: 50 })
   const baseSegment: any = {
     text: parts.base,
     bold: true,
@@ -731,7 +746,7 @@ function fileRow(
           })
         : null,
       deltaText,
-      ui.text(clock(file.ops[0]?.at ?? 0), {
+      ui.text(clock(file.latestAt || file.ops[0]?.at || 0), {
         size: 11,
         color: r.palette.textBase,
         opacity: 0.45,
@@ -742,14 +757,27 @@ function fileRow(
     ),
   )
   let ops: any = null
-  if (keepOps) {
-    const opNodes = file.ops.slice(0, r.ui.fileOpsLimit).map((op) => fileOpRow(r, base, stamps, op))
-    if (file.ops.length > r.ui.fileOpsLimit) {
+  if (open) {
+    const loaded = opsView.rows.length > 0 ? opsView.rows : file.ops
+    const total = Math.max(opsView.total, loaded.length)
+    const opNodes: any[] = loaded.slice(0, r.ui.fileOpsLimit).map((op) => fileOpRow(r, base, stamps, op))
+    if (loaded.length === 0 && opsView.pending) {
+      opNodes.push(Faint(r, t("loading"), { key: `file-ops-loading:${file.path}`, size: 11 }))
+    } else if (loaded.length === 0 && opsView.failed) {
+      opNodes.push(
+        ErrorNotice(r, {
+          key: `file-ops-error:${file.path}`,
+          text: t("loadFailed"),
+          onRetry: () => retryListScans(r.env, r.ds),
+        }),
+      )
+    }
+    if (total > r.ui.fileOpsLimit && loaded.length > 0) {
       opNodes.push(
         PressButton(r, {
           key: `file-ops-all:${file.path}`,
-          text: t("browser.showAll", { count: String(file.ops.length) }),
-          onPress: () => applyUi(r, { fileOpsLimit: file.ops.length }),
+          text: t("browser.showAll", { count: String(total) }),
+          onPress: () => applyUi(r, { fileOpsLimit: r.ui.fileOpsLimit + 50 }),
         }),
       )
     }
@@ -757,10 +785,9 @@ function fileRow(
       {
         key: `file-ops:${file.path}`,
         w: "full",
-        gap: open ? 2 : 0,
-        pl: open ? 20 : 0,
-        pb: open ? 4 : 0,
-        ...(open ? {} : { h: 0, maxH: 0, clip: true, disabled: true, opacity: 0 }),
+        gap: 2,
+        pl: 20,
+        pb: 4,
       },
       kids(...opNodes),
     )
@@ -1069,9 +1096,36 @@ function commandRow(
   return ui.col({ key: `command:${row.id}`, w: "full", gap: 0, minW: 0 }, kids(header, detail))
 }
 
+function loadingListRow(r: RenderCtx, key: string, height = DETAILS_LIST_ROW_H): any {
+  return ui.row(
+    { key, w: "full", h: height, px: 4, align: "center", opacity: 0.55 },
+    [Faint(r, r.env.T("loading"), { size: 11, noWrap: true })],
+  )
+}
+
+function detailListHeight(count: number, expanded = false): number {
+  if (expanded) return DETAILS_LIST_MAX_H
+  return Math.max(DETAILS_LIST_ROW_H, Math.min(DETAILS_LIST_MAX_H, count * DETAILS_LIST_ROW_H + Math.max(0, count - 1) * DETAILS_LIST_GAP))
+}
+
+function syncListReset(r: RenderCtx, listKey: string, sig: string): void {
+  const cacheKey = `listReset:${listKey}`
+  if (r.ds.cache[cacheKey] === sig) return
+  if (r.ds.cache[cacheKey] === undefined) {
+    r.ds.cache[cacheKey] = sig
+    return
+  }
+  r.ds.cache[cacheKey] = sig
+  resetListScroll(r.ds, listKey)
+  if (listKey === "browser") r.ds.cache.browserRowMap = undefined
+}
+
 function BrowserSection(r: RenderCtx, base: SessionBase, jump = false, jumpBelow = false): any {
   const extra = {
     rev: localRevision(r, "browser"),
+    headersLoaded: r.ds.headersLoaded ? 1 : 0,
+    headersLength: r.ds.headers?.length ?? 0,
+    headerKey: r.ds.headerKey ?? "",
     loadingHistory: r.ds.loadingHistory === true ? 1 : 0,
     loaded: r.ds.loaded === true ? 1 : 0,
     headerLoading: r.ds.headerLoading === true ? 1 : 0,
@@ -1091,6 +1145,7 @@ function BrowserSection(r: RenderCtx, base: SessionBase, jump = false, jumpBelow
     toolSort: r.ui.toolSort,
     trendPreview: r.ui.trendPreview ?? "",
     scrollGen: Number(r.ds.cache.detailsJumpGen) || 0,
+    listStamp: listScrollStampOf(r.ds, "browser"),
     jump: jump ? 1 : 0,
     jumpBelow: jumpBelow ? 1 : 0,
     height: r.height,
@@ -1114,6 +1169,10 @@ function jumpMarkerNode(key: string, gen: number, jump: boolean, pin?: any): any
   })
 }
 
+type BrowserSegment =
+  | { readonly kind: "node"; readonly key: string; readonly build: () => any }
+  | { readonly kind: "rows"; readonly key: string; readonly category: Category; readonly count: number; readonly flat: boolean }
+
 function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jumpBelow = false): any {
   const t = r.env.T
   const scrollGen = Number(r.ds.cache.detailsJumpGen) || 0
@@ -1121,7 +1180,30 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
   const scope = scopeOf(base, r.ui)
   const live = r.ui.browserLive && r.ui.trendPreview === undefined
   const mainBase = browserScopeInput(r.ds, r.ui, base, scope.browserStep?.id, live)
-  const mainInput = browserRequestOf(mainBase, r.ui)
+  const querySig = [
+    r.ui.browserFlat ? 1 : 0,
+    r.ui.browserOpen ?? "",
+    r.ui.browserQuery,
+    r.ui.browserRowQuery,
+    r.ui.toolSort,
+    scope.browserStep?.id ?? "live",
+  ].join("|")
+  syncListReset(r, "browser", querySig)
+  const listState = listScrollStateOf(r.ds, "browser")
+  const previousMap = r.ds.cache.browserRowMap as { start: number; count: number } | undefined
+  const pageSize = 100
+  let wantedFirst = 0
+  if (previousMap !== undefined && previousMap.count > 0) {
+    const items = listState.target !== undefined ? [listState.target] : [listState.visible.first, listState.visible.last]
+    let first = Number.POSITIVE_INFINITY
+    for (const item of items) {
+      const row = item - previousMap.start
+      if (row >= 0 && row < previousMap.count) first = Math.min(first, row)
+    }
+    if (Number.isFinite(first)) wantedFirst = first
+  }
+  const pageOffset = Math.floor(wantedFirst / pageSize) * pageSize
+  const mainInput = browserRequestOf(mainBase, r.ui, { offset: pageOffset, limit: pageSize })
   const mainScope = browserScopeKeyOf(r.ds, mainBase)
   const mainKey = browserRequestKeyOf(r.ds, mainInput)
   const mainView = ensureBrowser(r.env, r.ds, "main", mainInput, mainKey, mainScope)
@@ -1134,37 +1216,96 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
     const deltaView = ensureBrowser(r.env, r.ds, "delta", deltaBase, deltaKey, deltaScope)
     if (deltaView.exact) deltaData = deltaView.data
   }
-  const derived = browserDerivedOf(base, r.ui, scope, mainView.data, mainView.exact, deltaData)
+  const response = mainView.data
+  const groups = response?.groups ?? CATEGORY_ORDER.map((key) => ({ key, rows: [], tokens: 0, count: 0 }))
+  const total = groups.reduce((sum, group) => sum + group.tokens, 0)
+  const provider =
+    r.ui.trendPreview !== undefined
+      ? scope.previewStep?.prompt
+      : r.ui.browserLive
+        ? base.latestDone?.prompt
+        : scope.selectedStep?.prompt
+  const deltas = groupDeltas(groups, deltaData?.groups)
+  const signed = (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${fmt(Math.abs(value))}`
+  const needle = r.ui.browserFlat ? r.ui.browserQuery.trim() : r.ui.browserRowQuery.trim()
+  const page =
+    response?.page ??
+    (response === undefined
+      ? undefined
+      : browserPageOf(groups, {
+          flat: r.ui.browserFlat,
+          openCategory: r.ui.browserOpen,
+          query: needle,
+          focus: r.ui.browserFocus,
+          sort: r.ui.toolSort,
+          offset: pageOffset,
+          limit: pageSize,
+        }))
+  const entries = new Map<number, BrowserPageEntry>()
+  if (page !== undefined) for (const entry of page.entries) entries.set(entry.index, entry)
+  const pageTotal = page?.total ?? 0
+  const pageTokens = page?.tokens ?? 0
+  const openGroup = r.ui.browserOpen === undefined ? undefined : groups.find((group) => group.key === r.ui.browserOpen)
   const expanded = expandedSetOf(r)
   const seenRows = seenSetOf(r, "browserSeenRows", 64)
   const focusID = r.ui.browserFocus
-  const focusedMatch = browserFocusMatch(derived.groups, focusID)
-  const focusRowId = focusedMatch?.row.id
+  const focusIds = browserFocusIds(focusID)
+  let focusIndex = page?.focusIndex
+  let focusRowId: string | undefined
+  if (focusIndex !== undefined) {
+    const entry = entries.get(focusIndex)
+    if (entry !== undefined) focusRowId = entry.row.id
+  }
+  if (focusRowId === undefined && focusID !== undefined) {
+    for (const [index, entry] of entries) {
+      if (!focusIds.includes(entry.row.id)) continue
+      focusIndex = index
+      focusRowId = entry.row.id
+      break
+    }
+  }
   if (r.ds.cache.browserFocusSeen !== focusRowId) {
     r.ds.cache.browserFocusSeen = focusRowId
     r.ds.cache.browserFocusCollapsed = undefined
   }
   const focusCollapsed = r.ds.cache.browserFocusCollapsed
-  const visibleRows: BrowserRow[] = r.ui.browserFlat ? derived.flatShown.map((item) => item.row) : derived.openShown
-  // Keep a focus jump armed until the pending host response resolves the target row, so the inline
-  // marker is present on the frame that first renders the row.
-  const focusRendered = focusRowId !== undefined && visibleRows.some((row) => row.id === focusRowId)
-  const jumpPending = jump && focusID !== undefined && !focusRendered && mainView.pending && !mainView.failed
+  const jumpPending = jump && focusID !== undefined && focusRowId === undefined && mainView.pending && !mainView.failed
   if (jump && !jumpPending) delete r.ds.cache.detailsJump
+
   const detailIds: string[] = []
   const seenDetail = new Set<string>()
-  for (const row of visibleRows) {
-    if (focusRowId !== row.id && !expanded.has(row.id) && !seenRows.has(row.id)) continue
-    if (seenDetail.has(row.id)) continue
-    seenDetail.add(row.id)
-    detailIds.push(row.id)
-  }
-  if (focusedMatch !== undefined && !seenDetail.has(focusedMatch.row.id)) {
-    detailIds.push(focusedMatch.row.id)
+  for (const entry of entries.values()) {
+    const id = entry.row.id
+    if (id !== focusRowId && !expanded.has(id) && !seenRows.has(id)) continue
+    if (seenDetail.has(id)) continue
+    seenDetail.add(id)
+    detailIds.push(id)
   }
   if (detailIds.length > 0) {
     ensureBrowserDetails(r.env, r.ds, browserDetailInputOf(mainBase), mainScope, detailIds)
   }
+
+  const rowNode = (row: BrowserRow, category: Category, showCategory: boolean): any => {
+    const detail = browserDetailOf(r.ds, row.id)
+    const detailStatus = detail === undefined ? browserDetailStatusOf(r.ds, row.id) : "ready"
+    const full: BrowserRow = detail === undefined ? row : { ...row, ...detail }
+    const focused = focusRowId === row.id
+    const expandedRow = focused ? focusCollapsed !== row.id : expanded.has(row.id)
+    if (expandedRow) markSeen(seenRows, row.id, 64)
+    const mounted = expandedRow || seenRows.has(row.id)
+    return renderBrowserRow(r, {
+      row: full,
+      category,
+      showCategory,
+      focused,
+      expanded: expandedRow,
+      mounted,
+      detailStatus,
+      onToggle: () => toggleBrowserRow(r, row.id, focused),
+      onRetryDetail: () => retryBrowserDetail(r.env, r.ds, row.id),
+    })
+  }
+
   const stepOptions = [{ value: "live", label: t("browser.live") }, ...stepOptionsFor(base, r.ui).map((option) => ({ value: option.id, label: option.label }))]
   const toolbar: any[] = [
     SelectControl(r, {
@@ -1243,80 +1384,28 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
       ),
     )
   }
-  if (derived.provider !== undefined && derived.provider > 0) {
-    toolbar.push(Faint(r, t("browser.provider", { tokens: fmt(derived.provider) })))
+  if (provider !== undefined && provider > 0) {
+    toolbar.push(Faint(r, t("browser.provider", { tokens: fmt(provider) })))
   }
-  if (derived.total > 0) {
-    toolbar.push(Faint(r, t("browser.total", { tokens: fmt(derived.total) })))
+  if (total > 0) {
+    toolbar.push(Faint(r, t("browser.total", { tokens: fmt(total) })))
   }
-
   const hint =
     scope.browserStep !== undefined
       ? t("browser.stepHint", {
           step: `T${scope.browserStep.turn ?? "?"} S${scope.browserStep.step ?? "?"}`,
-          tokens: fmt(derived.total),
+          tokens: fmt(total),
         })
-      : t("browser.liveHint", { tokens: fmt(derived.total) })
+      : t("browser.liveHint", { tokens: fmt(total) })
 
-  const rowNode = (row: BrowserRow, category: Category, showCategory: boolean): any => {
-    const detail = browserDetailOf(r.ds, row.id)
-    const detailStatus = detail === undefined ? browserDetailStatusOf(r.ds, row.id) : "ready"
-    const full: BrowserRow = detail === undefined ? row : { ...row, ...detail }
-    const focused = focusRowId === row.id
-    const expandedRow = focused ? focusCollapsed !== row.id : expanded.has(row.id)
-    if (expandedRow) markSeen(seenRows, row.id, 64)
-    const mounted = expandedRow || seenRows.has(row.id)
-    const textMode = richModeOf(r, `${row.id}:text`)
-    const outputMode = richModeOf(r, `${row.id}:output`)
-    const rawOpen = (r.ds.cache.browserRawOpen as Set<string> | undefined)?.has(row.id) === true
-    const rowVersion = JSON.stringify([
-      r.palette.key,
-      localeId,
-      row.id,
-      row.name,
-      row.preview,
-      row.tokens,
-      row.status ?? "",
-      full.text?.length ?? -1,
-      full.input?.length ?? -1,
-      full.output?.length ?? -1,
-      full.schema?.length ?? -1,
-      full.description?.length ?? -1,
-      row.source ?? "",
-      row.truncated === true ? 1 : 0,
-      full.files?.length ?? 0,
-      full.files?.map((file) => `${file.name}:${file.data?.length ?? -1}:${file.bytes ?? -1}`).join(",") ?? "",
-      focused ? (r.ui.browserFocus ?? "focus") : "",
-      focused ? 1 : 0,
-      expandedRow ? 1 : 0,
-      mounted ? 1 : 0,
-      detailStatus,
-      rawOpen ? 1 : 0,
-      localRevision(r, "browser"),
-      textMode,
-      outputMode,
-      r.reducedMotion ? 1 : 0,
-    ])
-    return r.view.Memo(`browser-row:${category}:${row.id}:${showCategory ? 1 : 0}`, rowVersion, () =>
-      renderBrowserRow(r, {
-        row: full,
-        category,
-        showCategory,
-        focused,
-        expanded: expandedRow,
-        mounted,
-        detailStatus,
-        onToggle: () => toggleBrowserRow(r, row.id, focused),
-        onRetryDetail: () => retryBrowserDetail(r.env, r.ds, row.id),
-      }),
-    )
+  const segments: BrowserSegment[] = []
+  const pushNode = (key: string, build: () => any): void => {
+    segments.push({ kind: "node", key, build })
   }
-
-  const body: any[] = []
-  if (r.ds.loadingHistory) body.push(Muted(r, t("browser.loadingHistory")))
-  if (r.ds.headerLoading) body.push(Muted(r, t("header.loading")))
+  if (r.ds.loadingHistory) pushNode("loading-history", () => Muted(r, t("browser.loadingHistory")))
+  if (r.ds.headerLoading) pushNode("header-loading", () => Muted(r, t("header.loading")))
   if (!r.ds.headerLoading && r.ds.headerError !== undefined && r.ds.headerError !== "") {
-    body.push(
+    pushNode("header-error", () =>
       ErrorNotice(r, {
         key: "header-error",
         text: t("header.error"),
@@ -1325,28 +1414,29 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
     )
   }
   if (mainView.failed) {
-    body.push(ErrorNotice(r, { key: "browser-error", text: t("loadFailed"), onRetry: () => retryBrowser(r.env, r.ds) }))
+    pushNode("browser-error", () =>
+      ErrorNotice(r, { key: "browser-error", text: t("loadFailed"), onRetry: () => retryBrowser(r.env, r.ds) }),
+    )
   } else if (mainView.pending) {
-    body.push(Muted(r, t("loading"), { size: 11 }))
+    pushNode("browser-loading", () => Muted(r, t("loading"), { size: 11 }))
   }
 
   if (!r.ui.browserFlat) {
-    const barSegments = derived.groups
+    const barSegments = groups
       .filter((group) => group.tokens > 0)
       .map((group) => ({
         key: group.key,
         value: group.tokens,
         color: CATEGORY_COLOR[group.key],
-        help: `${t(`category.${group.key}`)} ≈${fmt(group.tokens)}`,
+        help: `${t(`category.${group.key}`)} ≈ ${fmt(group.tokens)}`,
         onPress: () => applyUi(r, { browserOpen: group.key, browserRowQuery: "" }),
       }))
-    body.push(StackedBar(r, { segments: barSegments, height: 10 }))
-
-    const groupNodes = derived.groups.map((group) => {
+    pushNode("browser-bar", () => StackedBar(r, { segments: barSegments, height: 10 }))
+    for (const group of groups) {
       const isOpen = r.ui.browserOpen === group.key
-      const disabled = group.rows.length === 0
-      const delta = derived.deltas[group.key]
-      const deltaNode =
+      const disabled = browserGroupCount(group) === 0
+      const delta = deltas[group.key]
+      const buildDeltaNode = () =>
         r.ui.browserDelta !== "off" && delta !== undefined && (delta.tokens !== 0 || delta.items !== 0)
           ? ui.row(
               { gap: 4, align: "center", shrink: false, help: t("browser.deltaTip") },
@@ -1359,7 +1449,7 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
                       noWrap: true,
                     })
                   : null,
-                ui.text(derived.signed(delta.tokens), {
+                ui.text(signed(delta.tokens), {
                   size: 10,
                   color: hex(r, delta.tokens > 0 ? r.palette.good : r.palette.bad),
                   tabular: true,
@@ -1367,76 +1457,80 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
                 }),
               ),
             )
-          : null
-      const groupHeader = ui.row(
-        {
-          key: `cat:${group.key}`,
-          w: "full",
-          gap: 6,
-          align: "center",
-          minW: 0,
-          px: 6,
-          py: 4,
-          radius: 5,
-          role: "button",
-          label: t(`category.${group.key}`),
-          focusable: !disabled,
-          disabled,
-          opacity: disabled ? 0.45 : 1,
-          fill: isOpen ? hex(r, r.palette.fill7) : undefined,
-          hover: hex(r, r.palette.fill7),
-          press: hex(r, r.palette.fill10),
-          hoverTransition: r.reducedMotion ? "instant" : 0.12,
-          cursor: disabled ? "default" : "pointer",
-          onPress: disabled
-            ? undefined
-            : handler(r, () => applyUi(r, { browserOpen: isOpen ? undefined : group.key, browserRowQuery: "" })),
-        },
-        kids(
-          ui.text(isOpen ? "▾" : "▸", {
-            size: 10,
-            color: r.palette.textBase,
-            opacity: 0.5,
-            noWrap: true,
-            shrink: false,
-            w: 10,
-          }),
-          Dot(r, CATEGORY_COLOR[group.key]),
-          ui.text(t(`category.${group.key}`), {
-            size: 12,
-            color: r.palette.textBase,
-            truncate: true,
-            grow: 1,
-            minW: 0,
-          }),
-          ui.text(t("browser.items", { count: String(group.rows.length) }), {
-            size: 10,
-            color: r.palette.textBase,
-            opacity: 0.35,
-            tabular: true,
-            noWrap: true,
-            shrink: false,
-          }),
-          ui.text(`≈${fmt(group.tokens)} · ${percent(group.tokens, derived.total)}`, {
-            size: 10,
-            color: r.palette.textBase,
-            opacity: 0.45,
-            tabular: true,
-            noWrap: true,
-            shrink: false,
-          }),
-          deltaNode,
-        ),
+          : null;
+      pushNode(
+        `cat:${group.key}`,
+        () =>
+          ui.row(
+            {
+              key: `cat:${group.key}`,
+              w: "full",
+              gap: 6,
+              align: "center",
+              minW: 0,
+              px: 6,
+              py: 4,
+              radius: 5,
+              role: "button",
+              label: t(`category.${group.key}`),
+              focusable: !disabled,
+              disabled,
+              opacity: disabled ? 0.45 : 1,
+              fill: isOpen ? hex(r, r.palette.fill7) : undefined,
+              hover: hex(r, r.palette.fill7),
+              press: hex(r, r.palette.fill10),
+              hoverTransition: r.reducedMotion ? "instant" : 0.12,
+              cursor: disabled ? "default" : "pointer",
+              onPress: disabled
+                ? undefined
+                : handler(r, () => applyUi(r, { browserOpen: isOpen ? undefined : group.key, browserRowQuery: "" })),
+            },
+            kids(
+              ui.text(isOpen ? "▾" : "▸", {
+                size: 10,
+                color: r.palette.textBase,
+                opacity: 0.5,
+                noWrap: true,
+                shrink: false,
+                w: 10,
+              }),
+              Dot(r, CATEGORY_COLOR[group.key]),
+              ui.text(t(`category.${group.key}`), {
+                size: 12,
+                color: r.palette.textBase,
+                truncate: true,
+                grow: 1,
+                minW: 0,
+              }),
+              ui.text(t("browser.items", { count: String(browserGroupCount(group)) }), {
+                size: 10,
+                color: r.palette.textBase,
+                opacity: 0.35,
+                tabular: true,
+                noWrap: true,
+                shrink: false,
+              }),
+              ui.text(`≈ ${fmt(group.tokens)} · ${percent(group.tokens, total)}`, {
+                size: 10,
+                color: r.palette.textBase,
+                opacity: 0.45,
+                tabular: true,
+                noWrap: true,
+                shrink: false,
+              }),
+              buildDeltaNode(),
+            ),
+          ),
       )
-      let groupBody: any = null
-      if (isOpen) {
+      if (!isOpen) continue
+      const buildGroupToolbar = (): any[] => {
         const groupToolbarChildren: any[] = [
           SearchField(r, {
             key: `browser-row-search:${group.key}`,
             editor: r.env.editors.rowQuery,
             placeholder: t("browser.search.category"),
           }),
-          Faint(r, `${t("browser.items", { count: String(derived.openRows.length) })} · ≈${fmt(derived.openTokens)}`),
+          Faint(r, `${t("browser.items", { count: String(pageTotal) })} · ≈ ${fmt(pageTokens)}`),
         ]
         if (group.key === "tools") {
           for (const sort of TOOL_SORTS) {
@@ -1450,35 +1544,23 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
             )
           }
         }
-        const bodyChildren: any[] = [
-          ui.row({ w: "full", gap: 6, align: "center", wrap: true }, kids(...groupToolbarChildren)),
-        ]
-        if (derived.openRows.length > 0) {
-          for (const row of derived.openShown) {
-            if (jump && focusRowId === row.id) {
-              bodyChildren.push(jumpMarkerNode(`details-row-marker:${scrollGen}`, scrollGen, true))
-            }
-            bodyChildren.push(rowNode(row, group.key, false))
-          }
-          if (!r.ui.browserAll && derived.openRows.length > derived.openShown.length) {
-            bodyChildren.push(
-              PressButton(r, {
-                key: "browser-open-all",
-                text: t("browser.showAll", { count: String(derived.openRows.length) }),
-                onPress: () => applyUi(r, { browserAll: true }),
-              }),
-            )
-          }
-        } else {
-          bodyChildren.push(Muted(r, t("browser.emptyGroup")))
-        }
-        groupBody = ui.col({ key: `cat-body:${group.key}`, w: "full", gap: 4, pl: 16, pb: 4 }, kids(...bodyChildren))
+        return groupToolbarChildren
       }
-      return ui.col({ key: `cat-wrap:${group.key}`, w: "full", gap: 0 }, kids(groupHeader, groupBody))
-    })
-    body.push(ui.col({ key: "browser-groups", w: "full", gap: 2 }, kids(...groupNodes)))
+      pushNode(`cat-body:${group.key}`, () =>
+        ui.col(
+          { key: `cat-body:${group.key}`, w: "full", gap: 4, pl: 16, pb: 4 },
+          kids(
+            ui.row({ w: "full", gap: 6, align: "center", wrap: true }, kids(...buildGroupToolbar())),
+            ...(pageTotal === 0 ? [Muted(r, t("browser.emptyGroup"))] : []),
+          ),
+        ),
+      )
+      if (pageTotal > 0 && openGroup !== undefined) {
+        segments.push({ kind: "rows", key: `rows:${group.key}`, category: group.key, count: pageTotal, flat: false })
+      }
+    }
   } else {
-    body.push(
+    pushNode("browser-flat-search", () =>
       ui.row(
         { w: "full", gap: 6, align: "center", wrap: true },
         kids(
@@ -1487,42 +1569,77 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
             editor: r.env.editors.browserQuery,
             placeholder: t("browser.search.flat"),
           }),
-          Faint(r, `${t("browser.items", { count: String(derived.flatRows.length) })} · ≈${fmt(derived.flatTokens)}`),
+          Faint(r, `${t("browser.items", { count: String(pageTotal) })} · ≈ ${fmt(pageTokens)}`),
         ),
       ),
     )
-    if (derived.flatRows.length > 0) {
-      const flatChildren = derived.flatShown.flatMap((item) => {
-        const node = rowNode(item.row, item.category, true)
-        if (jump && focusRowId === item.row.id) {
-          return [jumpMarkerNode(`details-row-marker:${scrollGen}`, scrollGen, true), node]
-        }
-        return [node]
-      })
-      body.push(ui.col({ key: "browser-flat-rows", w: "full", gap: 2 }, flatChildren))
-      if (!r.ui.browserAll && derived.flatRows.length > derived.flatShown.length) {
-        body.push(
-          PressButton(r, {
-            key: "browser-flat-all",
-            text: t("browser.showAll", { count: String(derived.flatRows.length) }),
-            onPress: () => applyUi(r, { browserAll: true }),
-          }),
-        )
-      }
+    if (pageTotal > 0) {
+      segments.push({ kind: "rows", key: "rows:flat", category: "injected", count: pageTotal, flat: true })
     } else {
-      body.push(Muted(r, t("browser.noMatch")))
+      pushNode("browser-no-match", () => Muted(r, t("browser.noMatch")))
     }
   }
-
   if (!r.ds.headerLoading && !r.ds.headerError && r.ds.header === null && !r.ui.browserFlat) {
-    body.push(Muted(r, t("header.empty")))
+    pushNode("header-empty", () => Muted(r, t("header.empty")))
   }
-  body.push(Faint(r, t("browser.note")))
+  pushNode("browser-note", () => Faint(r, t("browser.note")))
 
-  // A 1px inline virtual list pinned inside the Browser card is a scroll_into_view target: Rune has
-  // no scrollTop setter, and row content built at layout time must stay pure Rune UI (host nodes
-  // like ui.surface only draw during the plugin render phase). A fresh key per jump re-arms
-  // scrollToIndex without an extra re-render that could move the marker before the reveal resolves.
+  let itemCount = 0
+  let rowSegmentStart = -1
+  let rowSegmentCount = 0
+  for (const segment of segments) {
+    if (segment.kind === "rows") {
+      if (rowSegmentStart < 0) {
+        rowSegmentStart = itemCount
+        rowSegmentCount = segment.count
+      } else {
+        rowSegmentCount += segment.count
+      }
+      itemCount += segment.count
+    } else {
+      itemCount += 1
+    }
+  }
+  r.ds.cache.browserRowMap = { start: rowSegmentStart >= 0 ? rowSegmentStart : 0, count: rowSegmentCount }
+  if (jump && !jumpPending && focusIndex !== undefined && rowSegmentStart >= 0) {
+    setListScrollTarget(r.ds, "browser", rowSegmentStart + focusIndex)
+  }
+
+  const itemAt = (itemIndex: number): { segment: BrowserSegment; local: number } | undefined => {
+    let cursor = 0
+    for (const segment of segments) {
+      const size = segment.kind === "rows" ? segment.count : 1
+      if (itemIndex < cursor + size) return { segment, local: itemIndex - cursor }
+      cursor += size
+    }
+    return undefined
+  }
+  const renderItem = (itemIndex: number): any => {
+    const hit = itemAt(itemIndex)
+    if (hit === undefined) return ui.box({ key: `browser-item:${itemIndex}`, w: "full", h: 1 }, [])
+    if (hit.segment.kind === "node") return hit.segment.build()
+    const entry = entries.get(hit.local)
+    if (entry === undefined) {
+      const placeholder = loadingListRow(r, `browser-row-loading:${hit.local}`)
+      return hit.segment.flat
+        ? placeholder
+        : ui.col({ key: `browser-row-loading-wrap:${hit.local}`, w: "full", pl: 16 }, [placeholder])
+    }
+    const node = rowNode(entry.row, entry.category, hit.segment.flat)
+    return hit.segment.flat
+      ? node
+      : ui.col({ key: `browser-row-wrap:${entry.row.id}`, w: "full", gap: 0, pl: 16, pb: 2 }, [node])
+  }
+  const keyOfItem = (itemIndex: number): string => {
+    const hit = itemAt(itemIndex)
+    if (hit === undefined) return `item:${itemIndex}`
+    if (hit.segment.kind === "node") return `node:${hit.segment.key}`
+    const entry = entries.get(hit.local)
+    return entry === undefined ? `row-pending:${hit.local}` : `row:${entry.row.id}`
+  }
+  const expandedOpen = expanded.size > 0 || (focusRowId !== undefined && focusCollapsed !== focusRowId)
+  const estimated = itemCount <= 0 ? 24 : itemCount * 26 + Math.max(0, itemCount - 1) * 4
+  const height = expandedOpen ? 420 : Math.min(420, Math.max(24, estimated))
   const jumpMarker = jumpMarkerNode(`details-jump-marker:${scrollGen}`, scrollGen, jump, {
     left: 0,
     top: jumpBelow ? Math.max(0, r.height - DETAILS_VIEWPORT_CHROME) : 0,
@@ -1534,7 +1651,32 @@ function buildBrowserSection(r: RenderCtx, base: SessionBase, jump = false, jump
       Section(
         r,
         { title: t("browser.title"), hint, key: "browser", toolbar },
-        ScrollList(r, { key: `browser-scroll:${scrollGen}`, maxH: 420 }, kids(...body)),
+        ScrollList(r, {
+          key: `browser-scroll:${scrollGen}`,
+          stateKey: "browser",
+          maxH: 420,
+          height,
+          gap: 4,
+          count: itemCount,
+          rowHeight: 26,
+          overflow: expandedOpen,
+          version: [
+            base.key,
+            mainKey,
+            mainView.exact ? 1 : 0,
+            mainView.stamp,
+            localRevision(r, "browser"),
+            r.palette.key,
+            localeId,
+            r.reducedMotion ? 1 : 0,
+            r.ui.browserDelta,
+            r.ui.toolSort,
+            focusRowId ?? "",
+            focusCollapsed ?? "",
+          ].join("|"),
+          rowKey: keyOfItem,
+          renderRow: renderItem,
+        }),
       ),
     ),
   )
@@ -1546,11 +1688,12 @@ const DETAILS_VIEWPORT_CHROME = 140
 function EventsSection(r: RenderCtx, base: SessionBase): any {
   const extra = {
     eventKinds: r.ui.eventKinds,
-    eventLimit: r.ui.eventLimit,
+    listStamp: listScrollStampOf(r.ds, "events"),
   }
   return r.view.Memo("details-events", cardVersion(r, base, extra), () => {
     const t = r.env.T
     const kinds = r.ui.eventKinds
+    syncListReset(r, "events", kinds.join(","))
     const filtered = filteredEventsOf(base.events, kinds)
     const counts = base.eventCounts
     const toolbar = EVENT_KINDS.map((kind) =>
@@ -1568,48 +1711,95 @@ function EventsSection(r: RenderCtx, base: SessionBase): any {
     } else if (filtered.length === 0) {
       content = Muted(r, t("events.noMatch"))
     } else {
-      const rows = filtered.slice(0, r.ui.eventLimit).map((event) => eventRow(r, event))
-      content = ScrollList(
-        r,
-        {
-          key: "events-scroll",
-          maxH: DETAILS_LIST_MAX_H,
-          gap: DETAILS_LIST_GAP,
-          onScroll: (event: any) => {
-            if (!nearScrollBottom(event)) return
-            const next = nextLimit(r.ui.eventLimit, filtered.length)
-            if (next !== r.ui.eventLimit) r.env.setUiField(r.ui, "eventLimit", next)
-          },
+      content = ScrollList(r, {
+        key: "events-scroll",
+        stateKey: "events",
+        maxH: DETAILS_LIST_MAX_H,
+        height: detailListHeight(filtered.length),
+        gap: DETAILS_LIST_GAP,
+        count: filtered.length,
+        rowHeight: DETAILS_LIST_ROW_H,
+        overflow: false,
+        version: `${base.key}|${kinds.join(",")}|${filtered.length}|${r.palette.key}`,
+        rowKey: (index) => filtered[index]?.id ?? `event:${index}`,
+        renderRow: (index) => {
+          const event = filtered[index]
+          return event === undefined ? loadingListRow(r, `event-loading:${index}`) : eventRow(r, event)
         },
-        kids(...rows),
-      )
+      })
     }
     return Section(r, { title: t("events.title"), key: "events", toolbar }, content)
   })
 }
 
 function CompactionsSection(r: RenderCtx, base: SessionBase): any {
-  return r.view.Memo("details-compactions", cardVersion(r, base, ""), () => {
+  const signature = base.compactions
+    .map((row) => `${row.id}:${row.at}:${row.reason}:${row.summary}:${row.before ?? "-"}:${row.after ?? "-"}:${row.reclaimed ?? "-"}:${row.stepID ?? ""}`)
+    .join(",")
+  return r.view.Memo("details-compactions", cardVersionOf(r, undefined, `${signature}|${listScrollStampOf(r.ds, "compactions")}`), () => {
     const t = r.env.T
     const content =
       base.compactions.length === 0
         ? Muted(r, t("compaction.empty"))
-        : ScrollList(
-            r,
-            { key: "compactions-scroll", maxH: DETAILS_LIST_MAX_H, gap: DETAILS_LIST_GAP },
-            kids(...base.compactions.map((row) => CompactionRowView(r, row))),
-          )
-    return Section(
-      r,
-      { title: t("compaction.title"), hint: t("compaction.hint"), key: "compactions" },
-      content,
-    )
+        : ScrollList(r, {
+            key: "compactions-scroll",
+            stateKey: "compactions",
+            maxH: DETAILS_LIST_MAX_H,
+            height: detailListHeight(base.compactions.length),
+            gap: DETAILS_LIST_GAP,
+            count: base.compactions.length,
+            rowHeight: DETAILS_LIST_ROW_H,
+            overflow: false,
+            version: `${signature}|${r.palette.key}|${r.ui.view}`,
+            rowKey: (index) => base.compactions[index]?.id ?? `compaction:${index}`,
+            renderRow: (index) => {
+              const row = base.compactions[index]
+              return row === undefined ? loadingListRow(r, `compaction-loading:${index}`) : CompactionRowView(r, row)
+            },
+          })
+    return Section(r, { title: t("compaction.title"), hint: t("compaction.hint"), key: "compactions" }, content)
   })
+}
+
+function loadingSection(r: RenderCtx, title: string, key: string): any {
+  return Section(r, { title, key }, Muted(r, r.env.T("loading")))
+}
+
+function scanPlaceholder(r: RenderCtx, section: "files" | "commands"): any {
+  const t = r.env.T
+  return ui.col(
+    { w: "full", gap: 6, align: "start" },
+    kids(
+      Muted(r, t("scan.lazy")),
+      PressButton(r, {
+        key: `${section}-load`,
+        text: t("scan.load"),
+        onPress: () => {
+          r.ds.cache.toolScanRequested = true
+          r.env.fire()
+        },
+      }),
+    ),
+  )
+}
+
+function scanPendingView(r: RenderCtx): { readonly requested: boolean; readonly lazy: boolean } {
+  const requested = r.ds.cache.toolScanRequested === true
+  if (requested) return { requested: true, lazy: false }
+  const loading =
+    r.ds.loadingHistory === true ||
+    r.ds.revision <= 0 ||
+    (r.ds.analysis === undefined && r.ds.analysisPending === true)
+  return { requested: false, lazy: !loading }
 }
 
 function FilesSection(r: RenderCtx, base: SessionBase): any {
   const extra = {
     rev: localRevision(r, "files"),
+    scanRequested: r.ds.cache.toolScanRequested === true ? 1 : 0,
+    loadingHistory: r.ds.loadingHistory === true ? 1 : 0,
+    analysisPending: r.ds.analysisPending === true ? 1 : 0,
+    analysisReady: r.ds.analysis !== undefined ? 1 : 0,
     fileFilter: r.ui.fileFilter,
     fileSort: r.ui.fileSort,
     fileQuery: r.ui.fileQuery,
@@ -1621,24 +1811,62 @@ function FilesSection(r: RenderCtx, base: SessionBase): any {
     selected: r.ui.selected ?? "",
     trendPreview: r.ui.trendPreview ?? "",
     toolScanFailed: r.ds.toolScanFailed === true ? 1 : 0,
+    listStamp: listScrollStampOf(r.ds, "files"),
   }
-  return r.view.Memo("details-files", cardVersion(r, base, extra), () => {
+  return r.view.Memo("details-files", cardVersionOf(r, undefined, extra), () => {
     const t = r.env.T
+    const state = scanPendingView(r)
+    if (!state.requested) {
+      return Section(
+        r,
+        { title: t("files.title"), key: "files" },
+        state.lazy ? scanPlaceholder(r, "files") : Muted(r, t("loading")),
+      )
+    }
     const scope = scopeOf(base, r.ui)
-    const order = messageOrderFor(r.ds, base)
-    const derived = filesDerivedOf(base, r.ui, scope, r.directory, order, t)
-    const visible = derived.shown.slice(0, r.ui.fileLimit)
-    for (const file of visible) checkFileExistence(r, file.path)
-
+    const stepID = scope.browserStep?.id
+    syncListReset(
+      r,
+      "files",
+      [stepID ?? "live", r.ui.fileQuery, r.ui.fileFilter, r.ui.fileSort, r.ds.loadingHistory ? 1 : 0].join("|"),
+    )
+    const visible = listScrollStateOf(r.ds, "files").visible
+    const view = ensureFileList(
+      r.env,
+      r.ds,
+      { ...(stepID === undefined ? {} : { stepID }), query: r.ui.fileQuery, filter: r.ui.fileFilter, sort: r.ui.fileSort },
+      { first: visible.first, last: visible.last },
+    )
+    const meta = view.meta
+    if (meta === undefined) {
+      if (view.failed && r.ds.loadingHistory !== true) {
+        return Section(
+          r,
+          { title: t("files.title"), key: "files" },
+          ui.col(
+            { w: "full", gap: 4 },
+            kids(
+              ErrorNotice(r, {
+                key: "files-scan-error",
+                text: t("loadFailed"),
+                onRetry: () => retryListScans(r.env, r.ds),
+              }),
+            ),
+          ),
+        )
+      }
+      return loadingSection(r, t("files.title"), "files")
+    }
+    const stamps = stepStampsFor(base)
     const filters = FILE_FILTERS.map((kind) =>
       CountToggle(r, {
         key: `file-filter:${kind}`,
         text: t(`files.kind.${kind}`),
-        count: derived.kindCounts[kind].ops,
+        count: meta.kindCounts[kind].ops,
         active: r.ui.fileFilter === kind,
         help: t("files.chipTip", {
-          files: String(derived.kindCounts[kind].files),
-          ops: String(derived.kindCounts[kind].ops),
+          files: String(meta.kindCounts[kind].files),
+          ops: String(meta.kindCounts[kind].ops),
         }),
         onPress: () => applyUi(r, { fileFilter: r.ui.fileFilter === kind ? "all" : kind }),
       }),
@@ -1670,54 +1898,95 @@ function FilesSection(r: RenderCtx, base: SessionBase): any {
         ),
       ),
     ]
-
+    const baseHint =
+      scope.stepScope === undefined
+        ? t("files.hint", { count: String(meta.total) })
+        : t("files.hintStep", { step: scope.stepScope, count: String(meta.total) })
+    const hint = meta.added + meta.removed > 0 ? `${baseHint} · +${fmt(meta.added)} −${fmt(meta.removed)}` : baseHint
+    const missingMap = r.env.state.fileMissing.get(r.sessionId)
+    for (const rows of view.pages.values()) {
+      for (const file of rows) checkFileExistence(r, file.path)
+    }
+    let openOps: FileOpsView = { rows: [], total: 0, pending: false, failed: false, loaded: false, stamp: 0 }
+    if (r.ui.fileOpen !== undefined) {
+      let openLoaded = false
+      for (const rows of view.pages.values()) {
+        if (rows.some((row) => row.path === r.ui.fileOpen)) {
+          openLoaded = true
+          break
+        }
+      }
+      if (openLoaded) {
+        openOps = ensureFileOps(r.env, r.ds, {
+          path: r.ui.fileOpen,
+          ...(stepID === undefined ? {} : { stepID }),
+          limit: r.ui.fileOpsLimit,
+        })
+      } else {
+        openOps = fileOpsViewOf(r.ds, r.ui.fileOpen, stepID, r.ui.fileOpsLimit)
+      }
+    }
+    const expanded = r.ui.fileOpen !== undefined && view.pages.size > 0
     let content: any
-    if (derived.groupCount === 0) {
+    if (meta.groupCount === 0) {
       content = Muted(r, t(scope.stepScope === undefined ? "files.empty" : "files.emptyStep"))
-    } else if (derived.shown.length === 0) {
+    } else if (meta.total === 0) {
       content = Muted(r, t("files.noMatch"))
     } else {
-      const missingMap = r.env.state.fileMissing.get(r.sessionId)
-      const rows = visible.map((file) => fileRow(r, base, derived.stamps, file, missingMap))
-      content = ScrollList(
-        r,
-        {
-          key: "files-scroll",
-          maxH: DETAILS_LIST_MAX_H,
-          gap: DETAILS_LIST_GAP,
-          onScroll: (event: any) => {
-            if (!nearScrollBottom(event)) return
-            const next = nextLimit(r.ui.fileLimit, derived.shown.length)
-            if (next !== r.ui.fileLimit) r.env.setUiField(r.ui, "fileLimit", next)
-          },
+      content = ScrollList(r, {
+        key: "files-scroll",
+        stateKey: "files",
+        maxH: DETAILS_LIST_MAX_H,
+        height: detailListHeight(meta.total, expanded),
+        gap: DETAILS_LIST_GAP,
+        count: meta.total,
+        rowHeight: DETAILS_LIST_ROW_H,
+        overflow: expanded,
+        version: `${base.key}|${view.stamp}|${meta.total}|${r.palette.key}|${r.ui.fileOpen ?? ""}|${openOps.stamp}|${localRevision(r, "files")}`,
+        rowKey: (index) => {
+          const row = fileListRowOf(view, index)
+          return row === undefined ? `file-pending:${index}` : `file:${row.path}`
         },
-        kids(...rows),
-      )
+        renderRow: (index) => {
+          const row = fileListRowOf(view, index)
+          if (row === undefined) {
+            return ui.col(
+              { key: `file-loading-wrap:${index}`, w: "full", pl: 4 },
+              [loadingListRow(r, `file-loading:${index}`)],
+            )
+          }
+          const ops =
+            row.path === r.ui.fileOpen
+              ? openOps
+              : { rows: [] as FileOpsView["rows"], total: 0, pending: false, failed: false, loaded: false, stamp: 0 }
+          return fileRow(r, base, stamps, row, missingMap, ops)
+        },
+      })
     }
-    if (r.ds.toolScanFailed === true) {
+    if (view.failed && r.ds.loadingHistory !== true) {
       content = ui.col(
         { w: "full", gap: 4 },
         kids(
           ErrorNotice(r, {
             key: "files-scan-error",
             text: t("loadFailed"),
-            onRetry: () => retryToolScan(r.env, r.ds),
+            onRetry: () => retryListScans(r.env, r.ds),
           }),
-          derived.groupCount === 0 ? Muted(r, t(scope.stepScope === undefined ? "files.empty" : "files.emptyStep")) : content ?? null,
+          meta.groupCount === 0 ? Muted(r, t(scope.stepScope === undefined ? "files.empty" : "files.emptyStep")) : content,
         ),
       )
     }
-    return Section(
-      r,
-      { title: t("files.title"), hint: derived.hint, key: "files", toolbar },
-      content,
-    )
+    return Section(r, { title: t("files.title"), hint, key: "files", toolbar }, content)
   })
 }
 
 function CommandsSection(r: RenderCtx, base: SessionBase): any {
   const extra = {
     rev: localRevision(r, "commands"),
+    scanRequested: r.ds.cache.toolScanRequested === true ? 1 : 0,
+    loadingHistory: r.ds.loadingHistory === true ? 1 : 0,
+    analysisPending: r.ds.analysisPending === true ? 1 : 0,
+    analysisReady: r.ds.analysis !== undefined ? 1 : 0,
     commandFilter: r.ui.commandFilter,
     commandSort: r.ui.commandSort,
     commandQuery: r.ui.commandQuery,
@@ -1729,13 +1998,59 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
     selected: r.ui.selected ?? "",
     trendPreview: r.ui.trendPreview ?? "",
     toolScanFailed: r.ds.toolScanFailed === true ? 1 : 0,
+    listStamp: listScrollStampOf(r.ds, "commands"),
   }
-  return r.view.Memo("details-commands", cardVersion(r, base, extra), () => {
+  return r.view.Memo("details-commands", cardVersionOf(r, undefined, extra), () => {
     const t = r.env.T
+    const state = scanPendingView(r)
+    if (!state.requested) {
+      return Section(
+        r,
+        { title: t("commands.title"), key: "commands" },
+        state.lazy ? scanPlaceholder(r, "commands") : Muted(r, t("loading")),
+      )
+    }
     const scope = scopeOf(base, r.ui)
-    const order = messageOrderFor(r.ds, base)
-    const derived = commandsDerivedOf(base, r.ui, scope, order)
-    if (r.ui.commandProgram !== undefined && derived.effectiveProgram === undefined) {
+    const stepID = scope.browserStep?.id
+    syncListReset(
+      r,
+      "commands",
+      [stepID ?? "live", r.ui.commandFilter, r.ui.commandSort, r.ui.commandQuery, r.ui.commandProgram ?? "", r.ds.loadingHistory ? 1 : 0].join("|"),
+    )
+    const visible = listScrollStateOf(r.ds, "commands").visible
+    const view = ensureCommandList(
+      r.env,
+      r.ds,
+      {
+        ...(stepID === undefined ? {} : { stepID }),
+        filter: r.ui.commandFilter,
+        sort: r.ui.commandSort,
+        query: r.ui.commandQuery,
+        ...(r.ui.commandProgram === undefined ? {} : { program: r.ui.commandProgram }),
+      },
+      { first: visible.first, last: visible.last },
+    )
+    const meta = view.meta
+    if (meta === undefined) {
+      if (view.failed && r.ds.loadingHistory !== true) {
+        return Section(
+          r,
+          { title: t("commands.title"), key: "commands" },
+          ui.col(
+            { w: "full", gap: 4 },
+            kids(
+              ErrorNotice(r, {
+                key: "commands-scan-error",
+                text: t("loadFailed"),
+                onRetry: () => retryListScans(r.env, r.ds),
+              }),
+            ),
+          ),
+        )
+      }
+      return loadingSection(r, t("commands.title"), "commands")
+    }
+    if (r.ui.commandProgram !== undefined && meta.effectiveProgram === undefined) {
       const stale = r.ui.commandProgram
       spawnTask(() => {
         if (r.env.state.revoked) return
@@ -1745,7 +2060,6 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
       })
     }
     const stamps = stepStampsFor(base)
-
     const filterRow = ui.row(
       { w: "full", gap: 4, align: "center", wrap: true },
       kids(
@@ -1753,7 +2067,7 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
           CountToggle(r, {
             key: `cmd-filter:${kind}`,
             text: t(`cmds.filter.${kind}`),
-            count: derived.counts[kind],
+            count: meta.counts[kind],
             active: r.ui.commandFilter === kind,
             onPress: () => applyUi(r, { commandFilter: r.ui.commandFilter === kind ? "all" : kind }),
           }),
@@ -1780,10 +2094,10 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
         }),
         SelectControl(r, {
           key: "command-program",
-          value: derived.effectiveProgram ?? "",
+          value: meta.effectiveProgram ?? "",
           options: [
             { value: "", label: t("cmds.allPrograms") },
-            ...derived.summary.programs.map((program) => ({
+            ...meta.summary.programs.map((program) => ({
               value: program.name,
               label: `${program.name} ×${program.count}`,
             })),
@@ -1796,49 +2110,59 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
     const toolbar = [ui.col({ w: "full", gap: 6 }, kids(filterRow, searchRow))]
     const hint = t(scope.stepScope === undefined ? "commands.hint" : "commands.hintStep", {
       step: scope.stepScope ?? "",
-      runs: String(derived.summary.runs),
-      time: span(derived.summary.totalMs),
-      failed: String(derived.summary.failed),
-      rate: percent(derived.summary.failed, Math.max(1, derived.summary.runs)),
+      runs: String(meta.summary.runs),
+      time: span(meta.summary.totalMs),
+      failed: String(meta.summary.failed),
+      rate: percent(meta.summary.failed, Math.max(1, meta.summary.runs)),
     })
-
+    const attention = commandAttentionOf(meta.summary, {
+      filter: r.ui.commandFilter,
+      sort: r.ui.commandSort,
+      query: r.ui.commandQuery,
+      ...(meta.effectiveProgram === undefined ? {} : { program: meta.effectiveProgram }),
+    })
     let content: any
-    if (derived.commands.length === 0) {
+    if (meta.summary.runs === 0 && meta.total === 0 && meta.counts.all === 0) {
       content = Muted(r, t(scope.stepScope === undefined ? "commands.empty" : "commands.emptyStep"))
     } else {
-      const rail = derived.attention.length > 0 ? commandAttentionRail(r, derived.attention) : null
-      if (derived.shown.length === 0) {
+      const rail = attention.length > 0 ? commandAttentionRail(r, attention) : null
+      if (meta.total === 0) {
         content = ui.col({ w: "full", gap: 2 }, kids(rail, Muted(r, t("commands.noMatch"))))
       } else {
-        const rows = derived.shown.slice(0, r.ui.commandLimit).map((row) => commandRow(r, base, stamps, row))
-        const list = ScrollList(
-          r,
-          {
-            key: "commands-scroll",
-            maxH: DETAILS_LIST_MAX_H,
-            gap: DETAILS_LIST_GAP,
-            onScroll: (event: any) => {
-              if (!nearScrollBottom(event)) return
-              const next = nextLimit(r.ui.commandLimit, derived.shown.length)
-              if (next !== r.ui.commandLimit) r.env.setUiField(r.ui, "commandLimit", next)
-            },
+        const list = ScrollList(r, {
+          key: "commands-scroll",
+          stateKey: "commands",
+          maxH: DETAILS_LIST_MAX_H,
+          height: detailListHeight(meta.total, r.ui.commandOpen !== undefined),
+          gap: DETAILS_LIST_GAP,
+          count: meta.total,
+          rowHeight: DETAILS_LIST_ROW_H,
+          overflow: r.ui.commandOpen !== undefined,
+          version: `${base.key}|${view.stamp}|${meta.total}|${r.palette.key}|${r.ui.commandOpen ?? ""}|${localRevision(r, "commands")}`,
+          rowKey: (index) => {
+            const row = commandListRowOf(view, index)
+            return row === undefined ? `cmd-pending:${index}` : `command:${row.id}`
           },
-          kids(...rows),
-        )
-        // Keep the attention rail out of the 10-row viewport so rows are not pushed out of view.
+          renderRow: (index) => {
+            const row = commandListRowOf(view, index)
+            return row === undefined
+              ? loadingListRow(r, `cmd-loading:${index}`)
+              : commandRow(r, base, stamps, row)
+          },
+        })
         content = rail !== null ? ui.col({ w: "full", gap: 2 }, kids(rail, list)) : list
       }
     }
-    if (r.ds.toolScanFailed === true) {
+    if (view.failed && r.ds.loadingHistory !== true) {
       content = ui.col(
         { w: "full", gap: 4 },
         kids(
           ErrorNotice(r, {
             key: "commands-scan-error",
             text: t("loadFailed"),
-            onRetry: () => retryToolScan(r.env, r.ds),
+            onRetry: () => retryListScans(r.env, r.ds),
           }),
-          derived.commands.length === 0 ? Muted(r, t(scope.stepScope === undefined ? "commands.empty" : "commands.emptyStep")) : content,
+          meta.total === 0 ? Muted(r, t(scope.stepScope === undefined ? "commands.empty" : "commands.emptyStep")) : content,
         ),
       )
     }
@@ -1848,18 +2172,37 @@ function CommandsSection(r: RenderCtx, base: SessionBase): any {
 
 export function renderBrowser(r: RenderCtx): any {
   wireCommandQueryEditor(r)
-  ensureToolScan(r.env, r.ds)
+  const t = r.env.T
+  const loadingHistory = r.ds.loadingHistory === true
+  const failed = r.ds.analysisFailed === true
+  const analysisReady = r.ds.analysis !== undefined
+  const placeholders = !analysisReady && !failed
+  const chartsLoading = analysisReady ? r.ds.cache.detailsWarm === true : !failed
+  const loaded = r.ds.messageCount > 0 ? fmt(r.ds.messageCount) : ""
+  const statusText = loadingHistory
+    ? loaded === ""
+      ? t("browser.loadingHistory")
+      : t("browser.loadingHistoryCount", { count: loaded })
+    : !analysisReady && !failed
+      ? t("browser.loadingAnalysis")
+      : undefined
+  const loadingLine = statusText === undefined ? null : Muted(r, statusText, { key: "details-progress", size: 11 })
+  const scanWanted =
+    r.ds.cache.toolScanRequested === true || (r.env.memory(r.sessionId).scroll.get("browser") ?? 0) > 0
+  if (scanWanted) r.ds.cache.toolScanRequested = true
   const base = sessionBaseOf(r.env, r.ds, "browser")
   const jump = r.ds.cache.detailsJump === true
   const jumpBelow = r.ds.cache.detailsJumpBelow === true
+  r.ds.cache.detailsShown = true
   return ui.col(
     { w: "full", gap: 12 },
     kids(
-      renderTrendSection(r, base),
-      renderTimingTrendSection(r, base),
-      BrowserSection(r, base, jump, jumpBelow),
-      EventsSection(r, base),
-      CompactionsSection(r, base),
+      loadingLine,
+      chartsLoading ? loadingSection(r, t("trend.title"), "trend-loading") : renderTrendSection(r, base),
+      chartsLoading ? loadingSection(r, t("timing.trend.title"), "timing-trend-loading") : renderTimingTrendSection(r, base),
+      placeholders ? loadingSection(r, t("browser.title"), "browser-loading") : BrowserSection(r, base, jump, jumpBelow),
+      placeholders ? loadingSection(r, t("events.title"), "events-loading") : EventsSection(r, base),
+      placeholders ? loadingSection(r, t("compaction.title"), "compactions-loading") : CompactionsSection(r, base),
       FilesSection(r, base),
       CommandsSection(r, base),
     ),

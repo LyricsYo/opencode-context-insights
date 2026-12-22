@@ -139,4 +139,23 @@ describe("panel editors", () => {
     assert.equal(row.Text(), "cleared")
     assert.equal(memA.ui.browserRowQuery, "cleared")
   })
+
+  test("formats clock and stamp with the client System.UtcOffset", async () => {
+    const { createEnv } = await import("../../src/gui/env.ts")
+    const { clock, setUtcOffset, stamp } = await import("../../src/shared/format.ts")
+    const ctx: any = {
+      GetService: (name: string) => (name === "System" ? { UtcOffset: () => 20_700 } : undefined),
+      CreateSignal: () => signal(),
+      CreateEditor: () => makeEditor(),
+      Disposing: signal(),
+    }
+    try {
+      createEnv(ctx)
+      const at = Date.UTC(2026, 10, 16, 8, 41, 7)
+      assert.equal(clock(at), "11-16 14:26")
+      assert.equal(stamp(at), "2026-11-16 14:26:07")
+    } finally {
+      setUtcOffset()
+    }
+  })
 })

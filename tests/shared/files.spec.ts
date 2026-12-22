@@ -55,5 +55,8 @@ describe("groupFileOps", () => {
     assert.equal(groups[0].path, "src/a.ts")
     assert.equal(groups[0].reads, 1)
     assert.equal(groups[0].writes, 1)
+    assert.equal(groups[0].opsCount, 2)
+    assert.equal(groups[0].lines, groups[0].additions + groups[0].deletions)
+    assert.equal(groups[0].latestAt, Math.max(...groups[0].ops.map((op) => op.at)))
   })
 })

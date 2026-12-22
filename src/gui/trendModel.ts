@@ -1,7 +1,6 @@
 import { CATEGORY_ORDER, type Category } from "../shared/estimate.ts"
 import {
   buildMilestones,
-  categoryDeltas,
   fmt,
   mergeMilestoneGroups,
   MILESTONE_PRIORITY,
@@ -14,10 +13,20 @@ import {
   type TokenTurnRow,
 } from "../shared/report.ts"
 import type { RibbonMarker } from "./ribbonLayout.ts"
-import { stackedRibbon, type PanelView } from "./panelSupport.ts"
+import { stackedRibbon, type PanelUiState, type PanelView } from "./panelSupport.ts"
 import { TREND_BAR, TREND_GAP, TREND_HEIGHT, TREND_PAD, TREND_PITCH } from "./styleMetrics.ts"
 
 export type TrendRow = TokenStepRow | TokenTurnRow
+
+/** Cache key shared by the Details renderer and the async prewarm task. */
+export function trendBaseCacheKey(
+  baseKey: string,
+  ui: Pick<PanelUiState, "granularity" | "browserFlat" | "browserOpen">,
+  view: PanelView,
+): string {
+  // Flat and unopened views share the unfocused model, so toggling flat alone reuses the cache.
+  return `${baseKey}|${view}|${ui.granularity}|${trendFocusOf(ui.browserFlat, ui.browserOpen) ?? "-"}`
+}
 
 export interface TrendBaseParams {
   readonly view: PanelView
@@ -26,7 +35,7 @@ export interface TrendBaseParams {
   readonly browserOpen?: Category
   readonly tokenSteps: readonly TokenStepRow[]
   readonly tokenTurns: readonly TokenTurnRow[]
-  readonly turnStepCounts: ReadonlyMap<number, number>
+  readonly turnStepCounts?: ReadonlyMap<number, number>
   readonly steps: readonly StepRow[]
   readonly events: readonly EventRow[]
 }
@@ -59,87 +68,245 @@ export function trendFocusOf(browserFlat: boolean, browserOpen: Category | undef
   return browserFlat ? undefined : browserOpen
 }
 
-/** Scale the estimated split to the provider-reported prompt so bars, axis and input agree. */
-function calibrateTrendRow(row: TrendRow): TrendRow {
-  const estimate = CATEGORY_ORDER.reduce((sum, category) => sum + row.byCategory[category], 0)
-  if (row.prompt <= 0 || estimate <= 0 || estimate === row.prompt) return row
-  const scale = row.prompt / estimate
-  const byCategory = {} as Record<Category, number>
-  let assigned = 0
-  let largest: Category = CATEGORY_ORDER[0]
-  for (const category of CATEGORY_ORDER) {
-    const value = Math.max(0, Math.round(row.byCategory[category] * scale))
-    byCategory[category] = value
-    assigned += value
-    if (row.byCategory[category] > row.byCategory[largest]) largest = category
+function focusedCategories(focus: Category, value: number): Record<Category, number> {
+  return {
+    system: focus === "system" ? value : 0,
+    tools: focus === "tools" ? value : 0,
+    user: focus === "user" ? value : 0,
+    injected: focus === "injected" ? value : 0,
+    skills: focus === "skills" ? value : 0,
+    assistant: focus === "assistant" ? value : 0,
+    reasoning: focus === "reasoning" ? value : 0,
+    toolCalls: focus === "toolCalls" ? value : 0,
+    toolResults: focus === "toolResults" ? value : 0,
   }
-  const residual = row.prompt - assigned
-  if (residual !== 0) byCategory[largest] = Math.max(0, byCategory[largest] + residual)
-  return { ...row, total: row.prompt, byCategory }
 }
 
-export function buildTrendBase(params: TrendBaseParams): TrendBase {
-  const { view, granularity, browserFlat, browserOpen, tokenSteps, tokenTurns, steps, events } = params
-  const focus = trendFocusOf(browserFlat, browserOpen)
-  let rows: TrendRow[] = []
-  if (view === "browser") {
-    const raw: readonly TrendRow[] = granularity === "turn" ? tokenTurns : tokenSteps
-    const source = raw.map(calibrateTrendRow)
-    if (focus === undefined) {
-      rows = source.slice()
-    } else {
-      rows = source.map((row) => {
-        const value = row.byCategory[focus] ?? 0
-        return {
-          ...row,
-          total: value,
-          byCategory: Object.fromEntries(
-            CATEGORY_ORDER.map((category) => [category, category === focus ? value : 0]),
-          ) as Record<Category, number>,
-        }
-      })
-    }
+/** Scale the estimated split to the provider-reported prompt so bars, axis and input agree. */
+function calibrateTrendRow(row: TrendRow, focus: Category | undefined): TrendRow {
+  const by = row.byCategory
+  const sSystem = by.system
+  const sTools = by.tools
+  const sUser = by.user
+  const sInjected = by.injected
+  const sSkills = by.skills
+  const sAssistant = by.assistant
+  const sReasoning = by.reasoning
+  const sToolCalls = by.toolCalls
+  const sToolResults = by.toolResults
+  const estimate =
+    sSystem + sTools + sUser + sInjected + sSkills + sAssistant + sReasoning + sToolCalls + sToolResults
+  if (row.prompt <= 0 || estimate <= 0 || estimate === row.prompt) {
+    if (focus === undefined) return row
+    const value = by[focus] ?? 0
+    return { ...row, total: value, byCategory: focusedCategories(focus, value) }
   }
-  const deltas = categoryDeltas(rows)
-  const index = new Map<string, number>()
-  rows.forEach((row, slot) => index.set(row.id, slot))
-  const turnRows = new Map<number, TokenTurnRow>()
-  for (const row of rows) turnRows.set(row.turn, row as TokenTurnRow)
-  const stepByID = new Map<string, StepRow>()
-  for (const step of steps) stepByID.set(step.id, step)
-  let missingCount = 0
-  for (const row of rows) if (row.headerMissing) missingCount += 1
-  const categories = CATEGORY_ORDER.filter((category) => rows.some((row) => row.byCategory[category] > 0))
-  const deltaCategories = CATEGORY_ORDER.filter((category) => deltas.some((delta) => delta[category] !== 0))
-  const milestones = buildMilestones(
-    granularity === "turn" ? tokenTurns : tokenSteps,
-    events,
-    granularity,
-  )
+  let largest: Category = "system"
+  let largestValue = sSystem
+  if (sTools > largestValue) { largest = "tools"; largestValue = sTools }
+  if (sUser > largestValue) { largest = "user"; largestValue = sUser }
+  if (sInjected > largestValue) { largest = "injected"; largestValue = sInjected }
+  if (sSkills > largestValue) { largest = "skills"; largestValue = sSkills }
+  if (sAssistant > largestValue) { largest = "assistant"; largestValue = sAssistant }
+  if (sReasoning > largestValue) { largest = "reasoning"; largestValue = sReasoning }
+  if (sToolCalls > largestValue) { largest = "toolCalls"; largestValue = sToolCalls }
+  if (sToolResults > largestValue) { largest = "toolResults"; largestValue = sToolResults }
+  const scale = row.prompt / estimate
+  const vSystem = Math.max(0, Math.round(sSystem * scale))
+  const vTools = Math.max(0, Math.round(sTools * scale))
+  const vUser = Math.max(0, Math.round(sUser * scale))
+  const vInjected = Math.max(0, Math.round(sInjected * scale))
+  const vSkills = Math.max(0, Math.round(sSkills * scale))
+  const vAssistant = Math.max(0, Math.round(sAssistant * scale))
+  const vReasoning = Math.max(0, Math.round(sReasoning * scale))
+  const vToolCalls = Math.max(0, Math.round(sToolCalls * scale))
+  const vToolResults = Math.max(0, Math.round(sToolResults * scale))
+  const assigned =
+    vSystem + vTools + vUser + vInjected + vSkills + vAssistant + vReasoning + vToolCalls + vToolResults
+  const residual = row.prompt - assigned
+  if (focus !== undefined) {
+    const base =
+      focus === "system" ? vSystem
+        : focus === "tools" ? vTools
+          : focus === "user" ? vUser
+            : focus === "injected" ? vInjected
+              : focus === "skills" ? vSkills
+                : focus === "assistant" ? vAssistant
+                  : focus === "reasoning" ? vReasoning
+                    : focus === "toolCalls" ? vToolCalls
+                      : vToolResults
+    const value = largest === focus ? Math.max(0, base + residual) : base
+    return { ...row, total: value, byCategory: focusedCategories(focus, value) }
+  }
+  const rounded: Record<Category, number> = {
+    system: vSystem,
+    tools: vTools,
+    user: vUser,
+    injected: vInjected,
+    skills: vSkills,
+    assistant: vAssistant,
+    reasoning: vReasoning,
+    toolCalls: vToolCalls,
+    toolResults: vToolResults,
+  }
+  if (residual !== 0) rounded[largest] = Math.max(0, rounded[largest] + residual)
+  return { ...row, total: row.prompt, byCategory: rounded }
+}
+
+function deltaTrendRow(row: TrendRow, previous: TrendRow | undefined): Record<Category, number> {
+  const by = row.byCategory
+  const prev = previous?.byCategory
+  const headerUnknown = row.headerMissing === true || previous?.headerMissing === true
+  return {
+    system: headerUnknown ? 0 : by.system - (prev === undefined ? 0 : prev.system),
+    tools: headerUnknown ? 0 : by.tools - (prev === undefined ? 0 : prev.tools),
+    user: by.user - (prev === undefined ? 0 : prev.user),
+    injected: by.injected - (prev === undefined ? 0 : prev.injected),
+    skills: by.skills - (prev === undefined ? 0 : prev.skills),
+    assistant: by.assistant - (prev === undefined ? 0 : prev.assistant),
+    reasoning: by.reasoning - (prev === undefined ? 0 : prev.reasoning),
+    toolCalls: by.toolCalls - (prev === undefined ? 0 : prev.toolCalls),
+    toolResults: by.toolResults - (prev === undefined ? 0 : prev.toolResults),
+  }
+}
+
+function noteTrendCategories(
+  row: TrendRow,
+  delta: Record<Category, number>,
+  usedCategories: Set<Category>,
+  usedDeltas: Set<Category>,
+): void {
+  const by = row.byCategory
+  if (by.system > 0) usedCategories.add("system")
+  if (by.tools > 0) usedCategories.add("tools")
+  if (by.user > 0) usedCategories.add("user")
+  if (by.injected > 0) usedCategories.add("injected")
+  if (by.skills > 0) usedCategories.add("skills")
+  if (by.assistant > 0) usedCategories.add("assistant")
+  if (by.reasoning > 0) usedCategories.add("reasoning")
+  if (by.toolCalls > 0) usedCategories.add("toolCalls")
+  if (by.toolResults > 0) usedCategories.add("toolResults")
+  if (delta.system !== 0) usedDeltas.add("system")
+  if (delta.tools !== 0) usedDeltas.add("tools")
+  if (delta.user !== 0) usedDeltas.add("user")
+  if (delta.injected !== 0) usedDeltas.add("injected")
+  if (delta.skills !== 0) usedDeltas.add("skills")
+  if (delta.assistant !== 0) usedDeltas.add("assistant")
+  if (delta.reasoning !== 0) usedDeltas.add("reasoning")
+  if (delta.toolCalls !== 0) usedDeltas.add("toolCalls")
+  if (delta.toolResults !== 0) usedDeltas.add("toolResults")
+}
+
+interface TrendBaseParts {
+  readonly focus?: Category
+  readonly rows: TrendRow[]
+  readonly deltas: Record<Category, number>[]
+  readonly index: Map<string, number>
+  readonly turnRows: Map<number, TokenTurnRow>
+  readonly usedCategories: Set<Category>
+  readonly usedDeltas: Set<Category>
+  missingCount: number
+}
+
+function appendTrendRow(parts: TrendBaseParts, slot: number, raw: TrendRow): void {
+  const row = calibrateTrendRow(raw, parts.focus)
+  const delta = deltaTrendRow(row, slot > 0 ? parts.rows[slot - 1] : undefined)
+  parts.rows[slot] = row
+  parts.deltas[slot] = delta
+  parts.index.set(row.id, slot)
+  parts.turnRows.set(row.turn, row as TokenTurnRow)
+  noteTrendCategories(row, delta, parts.usedCategories, parts.usedDeltas)
+  if (row.headerMissing) parts.missingCount += 1
+}
+
+function completeTrendBase(
+  parts: TrendBaseParts,
+  stepByID: Map<string, StepRow>,
+  milestones: ReadonlyMap<string, MilestoneGroup>,
+): TrendBase {
   const kinds = new Set<MilestoneKind>()
   for (const group of milestones.values()) {
     for (const flag of group.flags) kinds.add(flag.kind)
   }
   const milestoneKinds = [...kinds].sort((left, right) => MILESTONE_PRIORITY[left] - MILESTONE_PRIORITY[right])
-  const ribbonMilestones = buildRibbonMilestones(rows, milestones)
-  const groups = trendGroupsOf(rows)
-  const width = Math.max(1, rows.length * TREND_PITCH - TREND_GAP)
+  const ribbonMilestones = buildRibbonMilestones(parts.rows, milestones)
+  const groups = trendGroupsOf(parts.rows)
+  const width = Math.max(1, parts.rows.length * TREND_PITCH - TREND_GAP)
   return {
-    focus,
-    rows,
-    deltas,
-    index,
-    turnRows,
+    focus: parts.focus,
+    rows: parts.rows,
+    deltas: parts.deltas,
+    index: parts.index,
+    turnRows: parts.turnRows,
     stepByID,
-    missingCount,
-    categories,
-    deltaCategories,
+    missingCount: parts.missingCount,
+    categories: CATEGORY_ORDER.filter((category) => parts.usedCategories.has(category)),
+    deltaCategories: CATEGORY_ORDER.filter((category) => parts.usedDeltas.has(category)),
     milestones,
     milestoneKinds,
     ribbonMilestones,
     groups,
     width,
   }
+}
+
+function createTrendBaseParts(params: TrendBaseParams): TrendBaseParts {
+  const { view, granularity, browserFlat, browserOpen, tokenSteps, tokenTurns } = params
+  const focus = trendFocusOf(browserFlat, browserOpen)
+  const count = view === "browser" ? (granularity === "turn" ? tokenTurns.length : tokenSteps.length) : 0
+  return {
+    focus,
+    rows: new Array<TrendRow>(count),
+    deltas: new Array<Record<Category, number>>(count),
+    index: new Map<string, number>(),
+    turnRows: new Map<number, TokenTurnRow>(),
+    usedCategories: new Set<Category>(),
+    usedDeltas: new Set<Category>(),
+    missingCount: 0,
+  }
+}
+
+export function buildTrendBase(params: TrendBaseParams): TrendBase {
+  const { granularity, tokenSteps, tokenTurns, steps, events } = params
+  const parts = createTrendBaseParts(params)
+  const raw: readonly TrendRow[] = granularity === "turn" ? tokenTurns : tokenSteps
+  for (let slot = 0; slot < parts.rows.length; slot += 1) appendTrendRow(parts, slot, raw[slot])
+  const stepByID = new Map<string, StepRow>()
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    stepByID.set(step.id, step)
+  }
+  const milestones = buildMilestones(granularity === "turn" ? tokenTurns : tokenSteps, events, granularity)
+  return completeTrendBase(parts, stepByID, milestones)
+}
+
+/** Same model as `buildTrendBase`, built across timer slices so long sessions stay off the 250 ms VM budget. */
+export async function buildTrendBaseChunked(
+  params: TrendBaseParams,
+  yieldNow: () => Promise<void>,
+  chunkSize = 384,
+): Promise<TrendBase> {
+  // Start on a fresh slice: the RPC continuation and source prep already spent part of this frame.
+  await yieldNow()
+  const { granularity, tokenSteps, tokenTurns, steps, events } = params
+  const parts = createTrendBaseParts(params)
+  const raw: readonly TrendRow[] = granularity === "turn" ? tokenTurns : tokenSteps
+  const size = Math.max(1, Math.floor(chunkSize))
+  for (let slot = 0; slot < parts.rows.length; slot += 1) {
+    appendTrendRow(parts, slot, raw[slot])
+    if ((slot + 1) % size === 0) await yieldNow()
+  }
+  await yieldNow()
+  const stepByID = new Map<string, StepRow>()
+  for (let index = 0; index < steps.length; index += 1) {
+    const step = steps[index]
+    stepByID.set(step.id, step)
+    if ((index + 1) % size === 0) await yieldNow()
+  }
+  await yieldNow()
+  const milestones = buildMilestones(granularity === "turn" ? tokenTurns : tokenSteps, events, granularity)
+  await yieldNow()
+  return completeTrendBase(parts, stepByID, milestones)
 }
 
 function buildRibbonMilestones(
@@ -149,10 +316,11 @@ function buildRibbonMilestones(
   if (rows.length === 0) return []
   const xOf = (index: number) => (rows.length <= 1 ? 50 : (index / (rows.length - 1)) * 100)
   const flagged: Array<{ index: number; rowID: string; group: MilestoneGroup }> = []
-  rows.forEach((row, index) => {
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]
     const group = groups.get(row.id)
     if (group !== undefined) flagged.push({ index, rowID: row.id, group })
-  })
+  }
   // A short session keeps one marker per event, exactly over its step.
   if (flagged.length <= 10) {
     return flagged
@@ -176,12 +344,12 @@ function buildRibbonMilestones(
     if (group === undefined) buckets.set(bucket, [item])
     else group.push(item)
   }
-  rows.forEach((_, index) => {
+  for (let index = 0; index < rows.length; index += 1) {
     const bucket = Math.min(BUCKETS - 1, Math.floor(xOf(index) / width))
     const bound = bounds.get(bucket)
     if (bound === undefined) bounds.set(bucket, { from: index, to: index })
     else bound.to = index
-  })
+  }
   const list: RibbonMarker[] = []
   for (const [bucket, entries] of buckets) {
     const center = (bucket + 0.5) * width
@@ -207,15 +375,18 @@ function buildRibbonMilestones(
 
 export function trendGroupsOf(rows: readonly TrendRow[]): TrendGroup[] {
   const groups: TrendGroup[] = []
-  rows.forEach((row, index) => {
-    const last = groups[groups.length - 1]
-    if (last !== undefined && last.turn === row.turn) {
-      const next = { turn: last.turn, from: last.from, count: last.count + 1, id: row.id }
-      groups[groups.length - 1] = next
-    } else {
-      groups.push({ turn: row.turn, from: index, count: 1, id: row.id })
+  let index = 0
+  while (index < rows.length) {
+    const turn = rows[index].turn
+    const from = index
+    let id = rows[index].id
+    index += 1
+    while (index < rows.length && rows[index].turn === turn) {
+      id = rows[index].id
+      index += 1
     }
-  })
+    groups.push({ turn, from, count: index - from, id })
+  }
   return groups
 }
 
@@ -223,6 +394,8 @@ export interface TrendViewParams {
   readonly mode: "total" | "delta"
   readonly adaptive: boolean
   readonly window?: { from: number; to: number }
+  /** The overview ribbon is only drawn in overview mode; skip its polygons otherwise. */
+  readonly ribbon?: boolean
 }
 
 export interface TrendView {
@@ -246,20 +419,39 @@ export function buildTrendView(base: TrendBase, params: TrendViewParams): TrendV
   let maxTotal = 1
   let maxUp = 1
   let maxDown = 1
-  for (const row of rows) maxTotal = Math.max(maxTotal, row.total)
-  for (const delta of deltas) {
+  let maxDuration = 1
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]
+    if (row.total > maxTotal) maxTotal = row.total
+    const duration = row.duration ?? 0
+    if (duration > maxDuration) maxDuration = duration
+  }
+  for (let index = 0; index < deltas.length; index += 1) {
+    const delta = deltas[index]
+    const s = delta.system
+    const t = delta.tools
+    const u = delta.user
+    const i = delta.injected
+    const sk = delta.skills
+    const a = delta.assistant
+    const r = delta.reasoning
+    const tc = delta.toolCalls
+    const tr = delta.toolResults
     let up = 0
     let down = 0
-    for (const category of CATEGORY_ORDER) {
-      if (delta[category] > 0) up += delta[category]
-      else down -= delta[category]
-    }
-    maxUp = Math.max(maxUp, up)
-    maxDown = Math.max(maxDown, down)
+    if (s > 0) up += s; else down -= s
+    if (t > 0) up += t; else down -= t
+    if (u > 0) up += u; else down -= u
+    if (i > 0) up += i; else down -= i
+    if (sk > 0) up += sk; else down -= sk
+    if (a > 0) up += a; else down -= a
+    if (r > 0) up += r; else down -= r
+    if (tc > 0) up += tc; else down -= tc
+    if (tr > 0) up += tr; else down -= tr
+    if (up > maxUp) maxUp = up
+    if (down > maxDown) maxDown = down
   }
   const maxima = { maxTotal, maxUp, maxDown }
-  let maxDuration = 1
-  for (const row of rows) maxDuration = Math.max(maxDuration, row.duration ?? 0)
   const durationLabels = [
     span(maxDuration),
     span(Math.round((maxDuration * 3) / 4)),
@@ -293,11 +485,14 @@ export function buildTrendView(base: TrendBase, params: TrendViewParams): TrendV
   ]
   const deltaMode = mode === "delta"
   const ribbon = {
-    polygons: stackedRibbon(base.rows.length, CATEGORY_ORDER, ribbonMax, (index, category) =>
-      deltaMode
-        ? Math.max(0, base.deltas[index][category as Category])
-        : base.rows[index].byCategory[category as Category],
-    ).map((polygon) => ({ category: polygon.key as Category, points: polygon.points })),
+    polygons:
+      params.ribbon === false
+        ? []
+        : stackedRibbon(base.rows.length, CATEGORY_ORDER, ribbonMax, (index, category) =>
+            deltaMode
+              ? Math.max(0, base.deltas[index][category as Category])
+              : base.rows[index].byCategory[category as Category],
+          ).map((polygon) => ({ category: polygon.key as Category, points: polygon.points })),
     max: ribbonMax,
   }
   const count = base.rows.length

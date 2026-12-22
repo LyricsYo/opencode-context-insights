@@ -27,6 +27,7 @@ import {
   stackedRibbon,
   toFileUrl,
   visibleWindowOf,
+  workspaceReadPath,
 } from "../../src/gui/panelSupport.ts"
 import { TREND_BAR, TREND_GAP, TREND_HEIGHT } from "../../src/gui/styleMetrics.ts"
 
@@ -89,6 +90,14 @@ describe("file helpers", () => {
     assert.equal(fileHref("./src/a.md", "D:/repo/"), "D:/repo/src/a.md")
     assert.equal(toFileUrl("D:\\repo\\a.md"), "file:///D:/repo/a.md")
     assert.equal(toFileUrl("/tmp/a.md"), "file:///tmp/a.md")
+  })
+
+  test("builds encoded server workspace read paths with a location", () => {
+    assert.equal(
+      workspaceReadPath("docs/My File.md", "D:/repo"),
+      "/api/fs/read/docs/My%20File.md?location%5Bdirectory%5D=D%3A%2Frepo",
+    )
+    assert.equal(workspaceReadPath("a\\b#c.png", ""), "/api/fs/read/a/b%23c.png")
   })
 
   test("round-trips preview instance ids and rejects unsafe paths", () => {

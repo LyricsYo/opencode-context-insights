@@ -1,7 +1,7 @@
 import { fmt, span } from "../../shared/report.ts"
 import { CATEGORY_COLOR } from "../colors.ts"
 import { retryFleetModel } from "../data.ts"
-import { deriveFleet, fleetIdOf } from "../fleetDerive.ts"
+import { deriveFleet } from "../fleetDerive.ts"
 import { renderFleetInspector } from "../fleetInspector.ts"
 import { fleetChip, fleetSegment } from "../fleetUi.ts"
 import { renderFleetTimeline, renderFleetTree } from "../fleetView.ts"
@@ -10,19 +10,15 @@ import { ChipRow, ErrorNotice, Muted, Section, Warn, type RenderCtx } from "../r
 export function renderFleet(r: RenderCtx): any {
   const t = r.env.T
   const env = r.env
-  const state = env.state
   const d = deriveFleet(r)
   const mode: "timeline" | "tree" = r.ui.fleetMode === "tree" ? "tree" : "timeline"
   const timelineMode = mode === "timeline"
   const fit: "adaptive" | "overview" = r.ui.fleetTimelineFit === "overview" ? "overview" : "adaptive"
 
   const localeId = env.services?.I18n?.Locale?.()?.id ?? ""
+  // Live-event revisions invalidate every tab; Fleet only rebuilds a section when its own
+  // derived model, UI selection or inspection data changes (stable keys preserve scroll offsets).
   const baseVersion = [
-    state.rev.fleet,
-    state.rev.structure,
-    state.rev.settle,
-    state.rev.ui,
-    state.rev.data,
     r.palette.key,
     localeId,
     r.sessionId,
@@ -32,30 +28,6 @@ export function renderFleet(r: RenderCtx): any {
     r.ui.fleetPinned ?? "",
     r.ui.fleetFocus ?? "",
     r.ui.fleetHover ?? "",
-    r.ui.fleetMode,
-    r.ui.fleetTimelineFit,
-    r.ui.fleetZoom,
-    r.ui.fleetPanX,
-    state.fleetNow,
-    state.priceAt,
-    d.inspected?.id ?? "",
-    d.loading ? 1 : 0,
-    d.failed ? 1 : 0,
-    d.truncated ? 1 : 0,
-    d.inspectedDetailStatus,
-    d.inspectedDetailKey ?? "",
-    fleetIdOf(d.forest),
-    fleetIdOf(d.hues),
-    fleetIdOf(d.byID),
-    fleetIdOf(d.layout),
-    fleetIdOf(d.heads),
-    fleetIdOf(d.inspectedDetail),
-    fleetIdOf(d.delegations),
-    fleetIdOf(d.incoming),
-    fleetIdOf(d.timeline),
-    fleetIdOf(d.activeOf),
-    fleetIdOf(d.summary),
-    fleetIdOf(d.categories),
   ].join("|")
 
   const fitSegment = fleetSegment(r, "fleet-fit", [
@@ -184,6 +156,12 @@ export function renderFleet(r: RenderCtx): any {
     if (inspector !== null && inspector !== undefined) children.push(inspector)
   }
 
+  // Keep the scrollable content at least as tall as the saved fleet offset so shrinking
+  // inspector content on hover cannot clamp the outer panel scroll back up.
+  const scrolled = r.env.memory(r.sessionId).scroll.get("fleet") ?? 0
+  const panelHeight = Number.isFinite(r.height) ? r.height : 600
+  const minH = scrolled > 1 ? Math.ceil(scrolled + Math.max(160, panelHeight - 120)) : undefined
+
   return Section(
     r,
     {
@@ -191,6 +169,7 @@ export function renderFleet(r: RenderCtx): any {
       title: t("fleet.title"),
       hint: timelineMode ? t("fleet.hintTimeline") : t("fleet.hint"),
       actions: [fitSegment, modeSegment],
+      minH,
     },
     ...children,
   )

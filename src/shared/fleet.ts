@@ -407,6 +407,9 @@ export interface FleetHead {
 export interface FleetDetail extends FleetHead {
   readonly reply?: FleetText
   readonly rows: readonly FleetRow[]
+  /** Total transcript rows on the host (the page may carry only the newest slice). */
+  readonly rowCount?: number
+  readonly offset?: number
 }
 
 /** Cheap per-agent summary: steps, context mix, cost and the first prompt. */

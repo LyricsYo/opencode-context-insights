@@ -95,7 +95,9 @@ describe("buildStepTiming", () => {
     assert.equal(total.toolCalls, 1)
     assert.equal(total.question, 600)
     assert.equal(total.wall, 2500)
+    assert.equal(total.active, 1900)
     assert.equal(total.overhead, 0)
+    assert.equal(total.other, 800)
     assert.equal(total.ttftAvg, 200)
     assert.equal(total.ttftSteps, 1)
     assert.equal(total.steps, 2)
@@ -142,9 +144,11 @@ describe("buildStepTiming", () => {
     assert.equal(stats.tool, 0)
     assert.equal(stats.question, 4000)
     assert.equal(stats.wall, 5000)
+    assert.equal(stats.active, 1000)
     // Question wait is its own slice again; leftover generation joins overhead for display.
     assert.equal(stats.overhead, 0)
     assert.equal(stats.genLeftover, 500)
+    assert.equal(stats.other, 500)
   })
 
   test("keeps a subagent wait out of tool time and active time", () => {
@@ -204,7 +208,9 @@ describe("buildStepTiming", () => {
     assert.equal(stats.tool, 0)
     assert.equal(stats.question, 0)
     assert.equal(stats.wall, 3500)
+    assert.equal(stats.active, 3500)
     assert.equal(stats.overhead, 0)
+    assert.equal(stats.other, 0)
     assert.equal(stats.ttftSteps, 0)
     assert.equal(stats.steps, 2)
     assert.equal(stats.output, 20)

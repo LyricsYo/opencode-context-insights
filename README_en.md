@@ -32,9 +32,9 @@ Or add it to the global `~/.config/opencode/opencode.json(c)`; OpenCode installs
 }
 ```
 
-Pin a version with `opencode-context-insights@0.4.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
+Pin a version with `opencode-context-insights@0.5.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
 
-Requires **OpenCode Desktop 2.6.4 or newer** (the Rune + Psychoscript GUI plugin stack). Desktop reads the global config; an entry in a project config only affects windows for that project. The bundled GUI asks for the `server-write` (call this plugin's server RPC) and `embeds` (HTML preview fallback and isolated browser previews) capabilities; Desktop asks for trust once on first load and again after a file update. The web build (OpenCode in a browser) and remote-server windows never load the GUI part and only see the server RPC.
+Requires **OpenCode Desktop 2.6.4 or newer** (the Rune + Psychoscript GUI plugin stack); on OpenCode Web (OpenCode in a browser) and remote-server windows the GUI panel requires **OpenCode 2.6.6 or newer**, and the remote server itself must also run 2.6.6 or newer. Desktop reads the global config; an entry in a project config only affects windows for that project. The bundled GUI asks for the `server-write` (call this plugin's server RPC) and `embeds` (HTML preview fallback and isolated browser previews) capabilities; it asks for trust once per server on first load and again after a file update, and since 2.6.6 the plugin is isolated per server and can only reach the server it came from.
 
 ### From source
 
@@ -106,7 +106,7 @@ Current request context overview: provider-reported prompt as a share of the mod
 
 ### Subagents
 
-Child sessions spawned by the current session, oldest first, showing status, cost (provider-reported, estimated from models.dev when zero or missing) and input / output tokens. The list caps at 420px and scrolls, rendering 50 rows at a time. Clicking a row switches to the **Fleet** tab and focuses that agent; you can also press **Open** in the inspector to open the child session in the current window.
+Child sessions spawned by the current session, oldest first, showing status, cost (provider-reported, estimated from models.dev when zero or missing) and input / output tokens. The list caps at 420px and virtualizes rows with a draggable scrollbar. Clicking a row switches to the **Fleet** tab and focuses that agent; you can also press **Open** in the inspector to open the child session in the current window.
 
 [![Subagents list](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)
 
@@ -164,8 +164,8 @@ Read / write / search counts and `+added / −removed` lines per file, merging r
 
 - Filter **All / Read / Written / Searched / Images**, search by path, and sort by count / lines / latest / path / name.
 - Clicking the file name previews previewable types in Desktop (pointer cursor and hover highlight); clicking a directory or empty row space still expands / collapses. Files that no longer exist are struck through and can't be previewed.
-- Local workspace HTML opens in Desktop's isolated browser preview (relative styles, scripts and images load normally). Markdown, images / SVG and other previewable text / code render in the Context panel's preview layer (native Markdown, the image viewer with zoom on click, and the Desktop Files code viewer via `codeView`). Files outside the project folder also open in the preview layer through the native Files viewer.
-- On desktop the preview overlays Context while keeping the Context panel mounted, so closing it with the back button or Escape restores the same tab, scroll position, selected step and filters. Switching between the Overview / Details / Fleet tabs also keeps each tab's previous scroll position, including nested scroll lists. In narrow windows the preview opens as a sidebar view while the cached Context view stays mounted. When browser preview is unavailable or in remote workspaces, the preview offers retry and **Open source / Open in default app** fallbacks; the inline HTML fallback does not load relative assets. Known limit: natively rendered Markdown does not show workspace-local inline images, though relative links still resolve from the document's folder.
+- Local workspace HTML opens in Desktop's isolated browser preview (relative styles, scripts and images load normally). Markdown, images / SVG and other previewable text / code render in the Context panel's preview layer (native Markdown, the image viewer with zoom on click, and the Desktop Files code viewer via `codeView`). On web/remote builds Markdown and images fall back to the server's `/api/fs/read/...` route when local workspace reads are unavailable. Files outside the project folder also open in the preview layer through the native Files viewer.
+- On desktop the preview overlays Context while keeping the Context panel mounted, so closing it with the back button or Escape restores the same tab, scroll position, selected step and filters. Switching between the Overview / Details / Fleet tabs also keeps each tab's previous scroll position, including nested scroll lists. In narrow windows the preview opens as a sidebar view while the cached Context view stays mounted. When browser preview is unavailable, the preview offers retry and **Open source / Open in default app** fallbacks; the inline HTML fallback does not load relative assets. Known limit: natively rendered Markdown does not show workspace-local inline images, though relative links still resolve from the document's folder.
 - Expanding a file shows each operation's tool, match / line counts, additions and deletions, time and `Tturn Sstep`; nested shell / read / write / edit / grep calls inside Code Mode also count.
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -174,7 +174,7 @@ Read / write / search counts and `+added / −removed` lines per file, merging r
 
 All / failed / slow / background filters (with counts), search by command / description / directory / program, latest / slowest sorting, and a program dropdown.
 
-- Rows show status icons, nested / background badges, multiline / heredoc / inline markers and duration; 50 rows render at a time and scrolling loads more.
+- Rows show status icons, nested / background badges, multiline / heredoc / inline markers and duration; rows are virtualized with a draggable scrollbar.
 - Clicking a row expands the full command and output, with **Reveal** jumping to the matching tool result in the browser.
 - **Worth a look** at the top surfaces the slowest, most failing, most repeated and background runs; click to apply a filter, click again to clear.
 
@@ -203,7 +203,7 @@ The default view. One row per agent, ordered like the fleet tree; the horizontal
 
 ### Inspector
 
-Details for the pinned or hovered agent: status, tokens, cost, duration, steps, window share, model config (agent, provider/model and session ID), context category legend, the prompt sent and all messages (prompt / reply / skill / context, newest first, 20 at a time with more on scroll). Non-current sessions offer **Open**.
+Details for the pinned or hovered agent: status, tokens, cost, duration, steps, window share, model config (agent, provider/model and session ID), context category legend, the prompt sent and all messages (prompt / reply / skill / context, newest first, loaded in virtualized pages with a draggable scrollbar). Non-current sessions offer **Open**.
 
 [![Fleet inspector](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-inspector.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-inspector.png)
 

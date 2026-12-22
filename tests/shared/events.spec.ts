@@ -61,6 +61,23 @@ describe("buildEvents", () => {
     assert.equal(error.failed, true)
   })
 
+  test("offsets event turns and browser rows for a trailing partial transcript", () => {
+    const messages = [
+      assistant(100, 10, { id: "a3", content: [] }),
+      { id: "u4", type: "user", text: "four", time: { created: at(4) } },
+      { id: "s4", type: "system", text: "note", time: { created: at(4) + 1 } },
+      assistant(100, 10, { id: "a4", content: [{ type: "text", text: "last" }] }),
+    ] as SessionMessageInfo[]
+    const rows = buildEvents(messages, 3)
+    const inject = rows.find((row) => row.kind === "inject")!
+    assert.equal(inject.fromTurn, 3)
+    assert.equal(inject.turn, 4)
+    const groups = buildBrowserGroups(messages, null, undefined, true, 3)
+    const user = groups.find((group) => group.key === "user")!.rows[0]
+    assert.equal(user.turn, 4)
+    assert.ok(groups.find((group) => group.key === "assistant")!.rows.every((row) => row.turn === 4))
+  })
+
   test("records question and subagent tool calls as ask and spawn events", () => {
     const messages = [
       { id: "u1", type: "user", text: "go", time: { created: at(1) } },

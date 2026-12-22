@@ -32,9 +32,9 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.4.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@0.5.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
-要求 **OpenCode Desktop 2.6.4 或更新版本**（Rune + Psychoscript GUI 插件体系）。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效。包内 GUI 声明了 `server-write`（调用本插件的服务端 RPC）和 `embeds`（HTML 预览兜底、调用浏览器隔离预览）能力，首次加载或文件更新后 Desktop 会请求一次信任授权。Web 版（浏览器里的 OpenCode）和远程服务器窗口不会加载 GUI 部分，只看得到服务端 RPC。
+要求 **OpenCode Desktop 2.6.4 或更新版本**（Rune + Psychoscript GUI 插件体系）；Web 版（浏览器里的 OpenCode）和远程服务器窗口从 **OpenCode 2.6.6** 起也会加载 GUI 面板，远程服务器本身同样需要 2.6.6 或更新版本。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效。包内 GUI 声明了 `server-write`（调用本插件的服务端 RPC）和 `embeds`（HTML 预览兜底、调用浏览器隔离预览）能力，首次加载或文件更新后会按服务器请求一次信任授权；2.6.6 起插件按来源服务器隔离，只能访问其来源服务器。
 
 ### 从源码安装
 
@@ -106,7 +106,7 @@ pnpm build
 
 ### Subagents
 
-当前会话派生的子会话，按创建时间升序，显示状态、成本（上报优先，0 时按 models.dev 单价估算）与输入 / 输出 Token。列表最高 420px，超出时滚动，每次渲染 50 行；点击一行会切到 **编队** 页并定位该 Agent，也可在检查器里点 **打开** 在当前窗口打开子会话。
+当前会话派生的子会话，按创建时间升序，显示状态、成本（上报优先，0 时按 models.dev 单价估算）与输入 / 输出 Token。列表最高 420px，虚拟化渲染并带可拖动滚动条；点击一行会切到 **编队** 页并定位该 Agent，也可在检查器里点 **打开** 在当前窗口打开子会话。
 
 [![Subagents 列表](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/subagents.png)
 
@@ -148,7 +148,7 @@ pnpm build
 
 ### 上下文事件
 
-压缩、技能加载、系统注入、模型 / Agent 切换、失败或中断，可按类型筛选。每次渲染 50 条，向下滚动继续加载；每行显示类型、T/S 位置、±Token 和时间，点注入 / 技能 / 压缩行跳到浏览器对应位置。
+压缩、技能加载、系统注入、模型 / Agent 切换、失败或中断，可按类型筛选。列表虚拟化渲染并带可拖动滚动条；每行显示类型、T/S 位置、±Token 和时间，点注入 / 技能 / 压缩行跳到浏览器对应位置。
 
 [![Context Events 列表](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)
 
@@ -164,8 +164,8 @@ pnpm build
 
 - 筛选 **全部 / 读取 / 写入 / 搜索 / 图片**，按路径搜索；排序可按次数 / 行数 / 最近 / 路径 / 名称。
 - 可预览的文件类型点击文件名即可在 Desktop 预览（手型光标与悬停高亮），目录或行内空白处仍是展开 / 收起；已不存在的文件打删除线并禁用预览。
-- 本地工作区的 HTML 用 Desktop 隔离浏览器预览打开（相对样式、脚本和图片正常加载）；Markdown、图片 / SVG 以及其他可预览文本 / 代码在 Context 面板的预览层中渲染（原生 Markdown、点击进入应用图片查看器缩放、用 `codeView` 复用 Desktop Files 源码查看器）。工作区外（非当前项目目录）的文件也通过原生 Files 查看器在预览层打开。
-- 桌面端预览以覆盖层盖在 Context 上并保持 Context 面板挂载，用返回按钮或 Esc 关闭预览后，页签、滚动位置、选中步骤和筛选条件都会原样保留；总览 / 详情 / 编队页签切换时也会保留各页签上次的滚动位置（包括内部滚动列表）。窄窗口预览作为侧栏视图打开，缓存的 Context 视图保持挂载。浏览器预览不可用或远程工作区时，预览提供重试及「打开源码 / 用默认应用打开」兜底；HTML 内联兜底不会加载相对资源。已知限制：Markdown 原生渲染不显示工作区内的内联图片，但相对链接仍按当前文档所在目录解析。
+- 本地工作区的 HTML 用 Desktop 隔离浏览器预览打开（相对样式、脚本和图片正常加载）；Markdown、图片 / SVG 以及其他可预览文本 / 代码在 Context 面板的预览层中渲染（原生 Markdown、点击进入应用图片查看器缩放、用 `codeView` 复用 Desktop Files 源码查看器）。Web / 远程版本中 Markdown 与图片在本地工作区读取不可用时会回退到当前服务器的 `/api/fs/read/...` 读取。工作区外（非当前项目目录）的文件也通过原生 Files 查看器在预览层打开。
+- 桌面端预览以覆盖层盖在 Context 上并保持 Context 面板挂载，用返回按钮或 Esc 关闭预览后，页签、滚动位置、选中步骤和筛选条件都会原样保留；总览 / 详情 / 编队页签切换时也会保留各页签上次的滚动位置（包括内部滚动列表）。窄窗口预览作为侧栏视图打开，缓存的 Context 视图保持挂载。浏览器预览不可用时，预览提供重试及「打开源码 / 用默认应用打开」兜底；HTML 内联兜底不会加载相对资源。已知限制：Markdown 原生渲染不显示工作区内的内联图片，但相对链接仍按当前文档所在目录解析。
 - 展开文件可看每次操作的工具、匹配数 / 行数 / 增删、时间与 `T轮 S步`；Code Mode 里嵌套的 shell / read / write / edit / grep 也会计入。
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -174,7 +174,7 @@ pnpm build
 
 全部 / 失败 / 慢 / 后台筛选（带计数），按命令 / 描述 / 目录 / 程序搜索，最新 / 最慢排序，程序下拉筛选。
 
-- 列表显示状态图标、嵌套 / 后台徽标、多行 / heredoc / 内联标记和耗时；每次渲染 50 条，向下滚动继续加载。
+- 列表显示状态图标、嵌套 / 后台徽标、多行 / heredoc / 内联标记和耗时；列表虚拟化渲染并带可拖动滚动条。
 - 点击行展开完整命令与输出，并可 **定位** 到浏览器里对应的工具结果。
 - 顶部 **值得注意** 给出最慢、失败最多、重复最多和后台任务，点击即应用筛选，再点清除。
 
@@ -203,7 +203,7 @@ pnpm build
 
 ### 检查器
 
-固定或悬停的 Agent 详情：状态、Token、成本、耗时、步数、窗口占比、模型配置（Agent、provider/model 和会话 ID）、上下文分类图例、下发的提示词和全部消息（提示 / 回复 / 技能 / 上下文，按时间倒序，默认 20 条，向下滚动每次再加载 20 条）。非当前会话提供 **打开**。
+固定或悬停的 Agent 详情：状态、Token、成本、耗时、步数、窗口占比、模型配置（Agent、provider/model 和会话 ID）、上下文分类图例、下发的提示词和全部消息（提示 / 回复 / 技能 / 上下文，按时间倒序分页加载并虚拟化渲染，带可拖动滚动条）。非当前会话提供 **打开**。
 
 [![检查器](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-inspector.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/fleet-inspector.png)
 

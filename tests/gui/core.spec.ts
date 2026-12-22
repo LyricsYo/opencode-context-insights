@@ -194,6 +194,10 @@ describe("derive helpers", () => {
       turnTiming: buildTurnTiming(stepTiming),
       costStats: buildCost(messages, undefined),
       turnCount: index.turnCount,
+      toolCallCount: 0,
+      sessionSpan: 1000,
+      stepCount: index.steps.length,
+      latestStep: index.steps[index.steps.length - 1],
       eventCounts: index.eventCounts,
       eventTotal: index.eventTotal,
       commandCount: 0,
@@ -237,6 +241,16 @@ describe("derive helpers", () => {
     assert.equal(sessionBaseOf(rt, ds, "overview"), base)
     assert.equal(sessionBaseOf(rt, ds, "fleet").steps.length, 0)
     assert.equal(indexOf(rt, ds, "fleet").steps.length, 0)
+    const browserBase = sessionBaseOf(rt, ds, "browser")
+    bumpRevs(state, "data")
+    bumpRevs(state, "structure")
+    bumpRevs(state, "settle")
+    assert.equal(sessionBaseOf(rt, ds, "browser"), browserBase, "live revisions do not invalidate Details base")
+    ds.analysisVersion = 2
+    assert.notEqual(sessionBaseOf(rt, ds, "browser"), browserBase, "a new analysis invalidates Details base")
+    ds.toolScan = { revision: 1, commands: [], files: [] } as never
+    ds.revision = 2
+    assert.equal(sessionBaseOf(rt, ds, "browser").toolScan, ds.toolScan, "a stale scan stays visible until replaced")
     ds.childrenLoaded = true
     ds.children = []
     state.childrenByParent.set("ses_a", [])
@@ -262,7 +276,7 @@ describe("derive helpers", () => {
       timing: {
         gen: 0, reasoning: 0, text: 0, toolArgs: 0, split: false, genLeftover: 0,
         reasoningBlocks: 0, textBlocks: 0, toolArgBlocks: 0, tool: 0, toolCalls: 0,
-        question: 0, delegation: 0, overhead: 0, wall: 0, ttftSteps: 0, steps: 0,
+        question: 0, delegation: 0, overhead: 0, wall: 0, active: 0, other: 0, ttftSteps: 0, steps: 0,
         output: 0, decoded: 0, rate: 0,
       },
       events: [],

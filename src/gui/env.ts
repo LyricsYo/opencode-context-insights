@@ -1,7 +1,9 @@
 import { buildPalette, type Palette } from "./palette.ts"
 import { panelMemoryOf } from "./panelSupport.ts"
+import { setUtcOffset } from "../shared/format.ts"
 import {
   ensureChildren,
+  ensureBrowserWarm,
   ensureFleet,
   ensureSession,
   handleServerEvent,
@@ -61,6 +63,7 @@ export function createEnv(ctx: any): Env {
     Sessions: ctx.GetService("Sessions"),
     Models: ctx.GetService("Models"),
     Server: ctx.GetService("Server"),
+    Servers: optionalService("Servers"),
     Layout: ctx.GetService("Layout"),
     Tabs: ctx.GetService("Tabs"),
     Toast: ctx.GetService("Toast"),
@@ -73,6 +76,16 @@ export function createEnv(ctx: any): Env {
     Contracts: optionalService("Contracts"),
     Embeds: optionalService("Embeds"),
   }
+  // The Rune VM's Date uses UTC on the web; format displayed clock times with the host's client offset.
+  setUtcOffset((at) => {
+    try {
+      const offset = services.System?.UtcOffset?.(at)
+      if (typeof offset === "number" && Number.isFinite(offset)) return offset
+    } catch {
+      // fall back to the runtime's local zone
+    }
+    return -new Date(at).getTimezoneOffset() * 60
+  })
   // The Editors are created once in a fixed order so hot reload keeps their fields.
   const editors = {
     browserQuery: ctx.CreateEditor(""),
@@ -125,7 +138,8 @@ export function createEnv(ctx: any): Env {
   env.openFleetChild = (sessionId) => {
     try {
       const hostSession = services.Sessions.Get(sessionId)
-      services.Tabs.Open({ server: hostSession?.serverId ?? "local", sessionId, focus: true })
+      const serverId = hostSession?.serverId ?? services.Servers?.Current?.() ?? state.hostServerId ?? "local"
+      services.Tabs.Open({ server: serverId, sessionId, focus: true })
     } catch {
       // opening a tab is a host action; ignore failures
     }
@@ -157,6 +171,7 @@ export function createEnv(ctx: any): Env {
     if (ds !== undefined) {
       delete ds.cache.detailsJump
       delete ds.cache.detailsJumpBelow
+      if (view === "browser") ensureBrowserWarm(env, ds)
     }
     bumpRevs(state, "ui")
     bumpRevs(state, "fleet")

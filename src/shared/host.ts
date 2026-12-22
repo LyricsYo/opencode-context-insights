@@ -6,7 +6,7 @@
  * contract and method list, and the client gates optional calls on it.
  */
 
-export const HOST_CONTRACT = 3
+export const HOST_CONTRACT = 9
 
 export interface HostInfo {
   readonly plugin: string
@@ -23,8 +23,13 @@ export const REQUIRED_HOST_METHODS = [
   "header",
   "headers",
   "ingest",
+  "hydrate",
+  "overview",
   "analyze",
   "toolScan",
+  "fileList",
+  "fileOps",
+  "commandList",
   "browser",
   "browserDetail",
   "brief",

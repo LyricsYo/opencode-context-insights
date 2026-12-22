@@ -345,6 +345,8 @@ export function timingOfRows(rows: readonly StepTimingRow[]): TimingStats {
     delegation,
     overhead,
     wall,
+    active: Math.max(0, wall - question - delegation),
+    other: overhead + (split ? genLeftover : 0),
     ttftAvg: ttftSteps > 0 ? Math.round(ttft / ttftSteps) : undefined,
     ttftSteps,
     steps: rows.length,
@@ -422,6 +424,88 @@ export function buildTurnTiming(steps: readonly StepTimingRow[]): TurnTimingRow[
     })
 }
 
+export type TimingRow = StepTimingRow | TurnTimingRow
+
+export function timingTrendKey(row: TimingRow): string {
+  return "id" in row ? row.id : `turn:${row.turn}`
+}
+
+export function timingTrendTotal(row: TimingRow): number {
+  return (
+    (row.ttft ?? 0) +
+    (row.split ? row.reasoning + row.text + row.toolArgs + row.genLeftover : row.gen) +
+    row.tool +
+    row.question +
+    row.overhead
+  )
+}
+
+/** Chart scale: user wait is dropped so one long answer gap cannot flatten every bar. */
+export function timingChartTotal(row: TimingRow): number {
+  return Math.max(0, timingTrendTotal(row) - row.question)
+}
+
+export interface TimingGroup {
+  readonly turn: number
+  readonly count: number
+  readonly key: string
+}
+
+export interface TimingSummary {
+  readonly max: number
+  readonly order: readonly string[]
+  readonly groups: readonly TimingGroup[]
+  readonly wall: number
+}
+
+/** Flags, scale, wall total and turn groups computed once off the GUI draw slice. */
+export function timingSummaryOf(rows: readonly TimingRow[]): TimingSummary {
+  let hasTtft = false
+  let hasGen = false
+  let hasReasoning = false
+  let hasText = false
+  let hasToolArgs = false
+  let hasTools = false
+  let hasOther = false
+  let max = 1
+  let wall = 0
+  const groups: TimingGroup[] = []
+  for (const row of rows) {
+    if ((row.ttft ?? 0) > 0) hasTtft = true
+    if (row.split) {
+      if (row.reasoning > 0) hasReasoning = true
+      if (row.text > 0) hasText = true
+      if (row.toolArgs > 0) hasToolArgs = true
+    } else if (row.gen > 0) hasGen = true
+    if (row.tool > 0) hasTools = true
+    if (row.overhead + (row.split ? row.genLeftover : 0) > 0) hasOther = true
+    const total = timingChartTotal(row)
+    if (total > max) max = total
+    wall += row.wall
+    const key = timingTrendKey(row)
+    const last = groups[groups.length - 1]
+    if (last !== undefined && last.turn === row.turn) {
+      groups[groups.length - 1] = { turn: last.turn, count: last.count + 1, key }
+    } else {
+      groups.push({ turn: row.turn, count: 1, key })
+    }
+  }
+  return {
+    max,
+    order: [
+      ...(hasTtft ? ["ttft"] : []),
+      ...(hasGen ? ["gen"] : []),
+      ...(hasReasoning ? ["reasoning"] : []),
+      ...(hasText ? ["text"] : []),
+      ...(hasToolArgs ? ["toolArgs"] : []),
+      ...(hasTools ? ["tools"] : []),
+      ...(hasOther ? ["other"] : []),
+    ],
+    groups,
+    wall,
+  }
+}
+
 export interface TimingStats {
   /** Request start to the first token, over the steps that reported one. */
   readonly ttft?: number
@@ -447,6 +531,10 @@ export interface TimingStats {
   /** Active time not covered by the measured categories. */
   readonly overhead: number
   readonly wall: number
+  /** Active time excluding user wait and delegated subagent wait, computed with the totals. */
+  readonly active: number
+  /** Displayed "other" slice: overhead plus unmeasured generation when split. */
+  readonly other: number
   /** Average TTFT over the steps that reported one. */
   readonly ttftAvg?: number
   /** Steps with a measured TTFT. */

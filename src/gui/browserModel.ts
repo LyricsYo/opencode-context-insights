@@ -1,11 +1,11 @@
 import type { BrowserRequest, BrowserResponse, BrowserScopeInput } from "../shared/analysis.ts"
 import { CATEGORY_ORDER, type Category } from "../shared/estimate.ts"
+import { browserFocusIds } from "../shared/lists.ts"
 import {
   clock,
   EVENT_KINDS,
   fmt,
   groupDeltas,
-  groupFileOps,
   SLOW_COMMAND_MS,
   span,
   summarizeCommands,
@@ -17,7 +17,6 @@ import {
   type CommandSummary,
   type EventKind,
   type EventRow,
-  type FileOpRow,
   type FileRow,
   type StepRow,
 } from "../shared/report.ts"
@@ -76,9 +75,14 @@ export function messageOrderFor(ds: { cache: Record<string, any> }, base: Sessio
   return value
 }
 
+const stampsCache = new WeakMap<SessionBase, Map<string, { turn: number; step: number }>>()
+
 export function stepStampsFor(base: SessionBase): Map<string, { turn: number; step: number }> {
+  const cached = stampsCache.get(base)
+  if (cached !== undefined) return cached
   const map = new Map<string, { turn: number; step: number }>()
   for (const step of base.steps) map.set(step.id, { turn: step.turn, step: step.step })
+  stampsCache.set(base, map)
   return map
 }
 
@@ -125,13 +129,26 @@ export function browserScopeInput(
   }
 }
 
-export function browserRequestOf(baseInput: BrowserDetailBase, ui: PanelUiState): BrowserRequest {
+export function browserRequestOf(
+  baseInput: BrowserDetailBase,
+  ui: PanelUiState,
+  page?: { offset: number; limit: number },
+): BrowserRequest {
+  const paging = page === undefined
+    ? {}
+    : {
+        offset: page.offset,
+        limit: page.limit,
+        sort: ui.toolSort,
+        ...(ui.browserFocus === undefined || ui.browserFocus === "" ? {} : { focus: ui.browserFocus }),
+      }
   if (ui.browserFlat) {
     const query = ui.browserQuery.trim()
     return {
       ...baseInput,
       flat: true,
       ...(query === "" ? {} : { query }),
+      ...paging,
     }
   }
   const query = ui.browserOpen === undefined ? "" : ui.browserRowQuery.trim()
@@ -139,6 +156,7 @@ export function browserRequestOf(baseInput: BrowserDetailBase, ui: PanelUiState)
     ...baseInput,
     ...(ui.browserOpen === undefined ? {} : { openCategory: ui.browserOpen }),
     ...(query === "" ? {} : { query }),
+    ...paging,
   }
 }
 
@@ -158,7 +176,7 @@ export function browserScopeKeyOf(ds: Dataset, input: BrowserDetailBase): string
 
 export function browserRequestKeyOf(ds: Dataset, input: any): string {
   const query = typeof input.query === "string" ? input.query.trim().toLowerCase() : ""
-  return `${browserScopeKeyOf(ds, input)}|${input.flat === true ? 1 : 0}|${input.openCategory ?? ""}|${query}`
+  return `${browserScopeKeyOf(ds, input)}|${input.flat === true ? 1 : 0}|${input.openCategory ?? ""}|${query}|${input.sort ?? ""}|${input.focus ?? ""}|${input.offset ?? ""}|${input.limit ?? ""}`
 }
 
 export function browserDetailInputOf(input: BrowserDetailBase): BrowserDetailBase {
@@ -176,15 +194,7 @@ export interface FlatBrowserRow {
   readonly category: Category
 }
 
-/** Candidate Browser row ids for a logical anchor id: tool parts/nested `:N` ids resolve to the tool result row. */
-export function browserFocusIds(focus: string | undefined): string[] {
-  if (focus === undefined || focus === "") return []
-  const ids = [focus]
-  if (!focus.endsWith(":result") && !focus.endsWith(":call")) ids.push(`${focus}:result`)
-  const base = focus.replace(/:\d+$/, "")
-  if (base !== focus) ids.push(base, `${base}:result`)
-  return ids
-}
+export { browserFocusIds }
 
 export function browserFocusMatch(
   groups: readonly BrowserGroup[],
@@ -386,6 +396,26 @@ function fileMatchesFilter(row: FileRow, filter: FileFilterKind): boolean {
   return row.searches > 0
 }
 
+interface FilesDerivedCore {
+  readonly groupCount: number
+  readonly kindCounts: Record<FileFilterKind, FileKindCount>
+  readonly shown: FileRow[]
+  readonly stamps: Map<string, { turn: number; step: number }>
+  readonly files: number
+  readonly added: number
+  readonly removed: number
+}
+
+const filesDerivedCache = new WeakMap<
+  SessionBase,
+  {
+    readonly order: Map<string, number>
+    readonly scan: SessionBase["toolScan"]
+    readonly key: string
+    readonly value: FilesDerivedCore
+  }
+>()
+
 export function filesDerivedOf(
   base: SessionBase,
   ui: PanelUiState,
@@ -394,90 +424,138 @@ export function filesDerivedOf(
   order: Map<string, number>,
   t: Translate,
 ): FilesDerived {
-  const allFiles: readonly FileOpRow[] = base.toolScan?.files ?? []
-  const cutoff = scope.browserStep === undefined ? undefined : order.get(scope.browserStep.id)
-  const stepFiles: readonly FileOpRow[] =
-    cutoff === undefined
-      ? allFiles
-      : allFiles.filter((op) => {
+  const key = [ui.fileFilter, ui.fileSort, ui.fileQuery, directory, scope.browserStep?.id ?? "", scope.stepScope ?? ""].join("|")
+  const hit = filesDerivedCache.get(base)
+  let core: FilesDerivedCore
+  if (hit !== undefined && hit.order === order && hit.scan === base.toolScan && hit.key === key) {
+    core = hit.value
+  } else {
+    const allGroups: readonly FileRow[] = base.toolScan?.files ?? []
+    const cutoff = scope.browserStep === undefined ? undefined : order.get(scope.browserStep.id)
+    let fileGroups: readonly FileRow[]
+    if (cutoff === undefined) {
+      fileGroups = allGroups
+    } else {
+      const scoped: FileRow[] = []
+      for (const row of allGroups) {
+        const ops = row.ops.filter((op) => {
           const index = order.get(op.messageID)
           return index !== undefined && index <= cutoff
         })
-  const fileGroups = groupFileOps(stepFiles, directory)
-  const needle = ui.fileQuery.trim().toLowerCase()
-  const searched = needle === "" ? fileGroups : fileGroups.filter((row) => row.path.toLowerCase().includes(needle))
+        if (ops.length === 0) continue
+        let reads = 0
+        let writes = 0
+        let searches = 0
+        let additions = 0
+        let deletions = 0
+        let latestAt = 0
+        for (const op of ops) {
+          if (op.kind === "read") reads += 1
+          else if (op.kind === "write") writes += 1
+          else searches += 1
+          additions += op.additions
+          deletions += op.deletions
+          latestAt = Math.max(latestAt, op.at)
+        }
+        scoped.push({
+          path: row.path,
+          reads,
+          writes,
+          searches,
+          additions,
+          deletions,
+          opsCount: ops.length,
+          lines: additions + deletions,
+          latestAt,
+          ops,
+        })
+      }
+      fileGroups = scoped
+    }
+    const needle = ui.fileQuery.trim().toLowerCase()
+    const searched = needle === "" ? fileGroups : fileGroups.filter((row) => row.path.toLowerCase().includes(needle))
 
-  const kindCounts: Record<FileFilterKind, { files: number; ops: number }> = {
-    all: { files: 0, ops: 0 },
-    read: { files: 0, ops: 0 },
-    write: { files: 0, ops: 0 },
-    search: { files: 0, ops: 0 },
-    image: { files: 0, ops: 0 },
-  }
-  for (const row of searched) {
-    kindCounts.all.files += 1
-    kindCounts.all.ops += row.ops.length
-    if (row.reads > 0) {
-      kindCounts.read.files += 1
-      kindCounts.read.ops += row.reads
+    const kindCounts: Record<FileFilterKind, { files: number; ops: number }> = {
+      all: { files: 0, ops: 0 },
+      read: { files: 0, ops: 0 },
+      write: { files: 0, ops: 0 },
+      search: { files: 0, ops: 0 },
+      image: { files: 0, ops: 0 },
     }
-    if (row.writes > 0) {
-      kindCounts.write.files += 1
-      kindCounts.write.ops += row.writes
+    for (const row of searched) {
+      kindCounts.all.files += 1
+      kindCounts.all.ops += row.ops.length
+      if (row.reads > 0) {
+        kindCounts.read.files += 1
+        kindCounts.read.ops += row.reads
+      }
+      if (row.writes > 0) {
+        kindCounts.write.files += 1
+        kindCounts.write.ops += row.writes
+      }
+      if (row.searches > 0) {
+        kindCounts.search.files += 1
+        kindCounts.search.ops += row.searches
+      }
+      if (isImagePath(row.path)) {
+        kindCounts.image.files += 1
+        kindCounts.image.ops += row.ops.length
+      }
     }
-    if (row.searches > 0) {
-      kindCounts.search.files += 1
-      kindCounts.search.ops += row.searches
+
+    const filter = ui.fileFilter
+    const countOf = (row: FileRow) =>
+      filter === "read" ? row.reads : filter === "write" ? row.writes : filter === "search" ? row.searches : row.opsCount
+    const latestOf = (row: FileRow) => row.latestAt
+    const linesOf = (row: FileRow) => row.lines
+    const pathOf = (row: FileRow) => row.path
+    const byPath = (left: FileRow, right: FileRow) => (pathOf(left) < pathOf(right) ? -1 : 1)
+    const baseOf = (row: FileRow) => splitFilePath(pathOf(row)).base
+    const byName = (left: FileRow, right: FileRow) => {
+      const leftBase = baseOf(left)
+      const rightBase = baseOf(right)
+      return leftBase !== rightBase ? (leftBase < rightBase ? -1 : 1) : byPath(left, right)
     }
-    if (isImagePath(row.path)) {
-      kindCounts.image.files += 1
-      kindCounts.image.ops += row.ops.length
+    const byLatest = (left: FileRow, right: FileRow) => latestOf(right) - latestOf(left)
+    const comparators: Record<FileSortKind, (left: FileRow, right: FileRow) => number> = {
+      count: (left, right) => countOf(right) - countOf(left) || byLatest(left, right),
+      lines: (left, right) => linesOf(right) - linesOf(left) || byPath(left, right),
+      latest: byLatest,
+      path: byPath,
+      name: byName,
     }
+    const shown = searched.filter((row) => fileMatchesFilter(row, filter)).sort(comparators[ui.fileSort])
+
+    let added = 0
+    let removed = 0
+    for (const row of shown) {
+      added += row.additions
+      removed += row.deletions
+    }
+    core = {
+      groupCount: fileGroups.length,
+      kindCounts,
+      shown,
+      stamps: stepStampsFor(base),
+      files: shown.length,
+      added,
+      removed,
+    }
+    filesDerivedCache.set(base, { order, scan: base.toolScan, key, value: core })
   }
 
-  const filter = ui.fileFilter
-  const countOf = (row: FileRow) =>
-    filter === "read" ? row.reads : filter === "write" ? row.writes : filter === "search" ? row.searches : row.ops.length
-  const latestOf = (row: FileRow) => row.ops[0]?.at ?? 0
-  const linesOf = (row: FileRow) => row.additions + row.deletions
-  const pathOf = (row: FileRow) => row.path
-  const byPath = (left: FileRow, right: FileRow) => (pathOf(left) < pathOf(right) ? -1 : 1)
-  const baseOf = (row: FileRow) => splitFilePath(pathOf(row)).base
-  const byName = (left: FileRow, right: FileRow) => {
-    const leftBase = baseOf(left)
-    const rightBase = baseOf(right)
-    return leftBase !== rightBase ? (leftBase < rightBase ? -1 : 1) : byPath(left, right)
-  }
-  const byLatest = (left: FileRow, right: FileRow) => latestOf(right) - latestOf(left)
-  const comparators: Record<FileSortKind, (left: FileRow, right: FileRow) => number> = {
-    count: (left, right) => countOf(right) - countOf(left) || byLatest(left, right),
-    lines: (left, right) => linesOf(right) - linesOf(left) || byPath(left, right),
-    latest: byLatest,
-    path: byPath,
-    name: byName,
-  }
-  const shown = searched.filter((row) => fileMatchesFilter(row, filter)).sort(comparators[ui.fileSort])
-
-  let files = 0
-  let added = 0
-  let removed = 0
-  for (const row of shown) {
-    files += 1
-    added += row.additions
-    removed += row.deletions
-  }
   const baseHint =
     scope.stepScope === undefined
-      ? t("files.hint", { count: String(files) })
-      : t("files.hintStep", { step: scope.stepScope, count: String(files) })
-  const hint = added + removed > 0 ? `${baseHint} · +${fmt(added)} −${fmt(removed)}` : baseHint
+      ? t("files.hint", { count: String(core.files) })
+      : t("files.hintStep", { step: scope.stepScope, count: String(core.files) })
+  const hint = core.added + core.removed > 0 ? `${baseHint} · +${fmt(core.added)} −${fmt(core.removed)}` : baseHint
 
   return {
-    groupCount: fileGroups.length,
-    kindCounts,
-    shown,
+    groupCount: core.groupCount,
+    kindCounts: core.kindCounts,
+    shown: core.shown,
     hint,
-    stamps: stepStampsFor(base),
+    stamps: core.stamps,
   }
 }
 
@@ -497,6 +575,49 @@ export interface CommandAttentionSpec {
   readonly patch: CommandPatch
 }
 
+export function commandAttentionOf(
+  summary: CommandSummary,
+  current: { readonly filter: CommandFilter; readonly sort: CommandSort; readonly query: string; readonly program?: string },
+): CommandAttentionSpec[] {
+  const attention: CommandAttentionSpec[] = []
+  const push = (
+    key: string,
+    labelKey: string,
+    value: string,
+    count: string,
+    patch: CommandPatch,
+  ) => {
+    const on =
+      (patch.filter ?? "all") === current.filter &&
+      (patch.sort ?? "latest") === current.sort &&
+      (patch.query ?? "") === current.query &&
+      (patch.program ?? undefined) === current.program
+    attention.push({ key, labelKey, value, count, on, patch })
+  }
+  if (summary.slowest !== undefined) {
+    push("slowest", "cmds.rail.slowest", summary.slowest.preview, span(summary.slowest.ms), {
+      sort: "slowest",
+      query: summary.slowest.preview,
+    })
+  }
+  if (summary.failing !== undefined) {
+    push("failing", "cmds.rail.failing", summary.failing.program, `×${summary.failing.count}`, {
+      filter: "failed",
+      program: summary.failing.program,
+      query: summary.failing.program,
+    })
+  }
+  if (summary.repeats !== undefined) {
+    push("repeats", "cmds.rail.repeats", summary.repeats.preview, `×${summary.repeats.count}`, {
+      query: summary.repeats.preview,
+    })
+  }
+  if (summary.background > 0) {
+    push("background", "cmds.rail.bgRuns", "", `×${summary.background}`, { filter: "background" })
+  }
+  return attention
+}
+
 export interface CommandsDerived {
   readonly commands: CommandRow[]
   readonly summary: CommandSummary
@@ -507,12 +628,31 @@ export interface CommandsDerived {
   readonly attention: CommandAttentionSpec[]
 }
 
+const commandsDerivedCache = new WeakMap<
+  SessionBase,
+  {
+    readonly order: Map<string, number>
+    readonly scan: SessionBase["toolScan"]
+    readonly key: string
+    readonly value: CommandsDerived
+  }
+>()
+
 export function commandsDerivedOf(
   base: SessionBase,
   ui: PanelUiState,
   scope: CommonScope,
   order: Map<string, number>,
 ): CommandsDerived {
+  const key = [
+    ui.commandFilter,
+    ui.commandSort,
+    ui.commandQuery,
+    ui.commandProgram ?? "",
+    scope.browserStep?.id ?? "",
+  ].join("|")
+  const hit = commandsDerivedCache.get(base)
+  if (hit !== undefined && hit.order === order && hit.scan === base.toolScan && hit.key === key) return hit.value
   const allCommands: readonly CommandRow[] = base.toolScan?.commands ?? []
   const cutoff = scope.browserStep === undefined ? undefined : order.get(scope.browserStep.id)
   const commands: readonly CommandRow[] =
@@ -522,7 +662,10 @@ export function commandsDerivedOf(
           const index = order.get(row.messageID)
           return index !== undefined && index <= cutoff
         })
-  const summary = summarizeCommands(commands)
+  const summary =
+    cutoff === undefined && base.toolScan?.commandSummary !== undefined
+      ? base.toolScan.commandSummary
+      : summarizeCommands(commands)
   const effectiveProgram =
     ui.commandProgram !== undefined && summary.programs.some((entry) => entry.name === ui.commandProgram)
       ? ui.commandProgram
@@ -600,7 +743,9 @@ export function commandsDerivedOf(
     push("background", "cmds.rail.bgRuns", "", `×${summary.background}`, { filter: "background" })
   }
 
-  return { commands: commands as CommandRow[], summary, matched, counts, shown, effectiveProgram, attention }
+  const value: CommandsDerived = { commands: commands as CommandRow[], summary, matched, counts, shown, effectiveProgram, attention }
+  commandsDerivedCache.set(base, { order, scan: base.toolScan, key, value })
+  return value
 }
 
 export function schemaParams(

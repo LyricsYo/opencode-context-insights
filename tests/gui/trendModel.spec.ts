@@ -3,7 +3,7 @@ import { describe, test, vi } from "vitest"
 import { CATEGORY_ORDER, type Category } from "../../src/shared/estimate.ts"
 import { at, headerDetail, headerSummary } from "../shared/fixtures.ts"
 import { makeTranslate } from "./translate.ts"
-import { buildTrendBase, buildTrendView } from "../../src/gui/trendModel.ts"
+import { buildTrendBase, buildTrendBaseChunked, buildTrendView, trendBaseCacheKey } from "../../src/gui/trendModel.ts"
 import {
   buildCompactions,
   buildEvents,
@@ -12,6 +12,7 @@ import {
   buildTurnTiming,
   stepComposition,
   timingOfRows,
+  timingSummaryOf,
 } from "../../src/shared/report.ts"
 import { buildCost } from "../../src/shared/cost.ts"
 import type { SessionAnalysisPayload } from "../../src/shared/analysis.ts"
@@ -249,6 +250,49 @@ describe("trend model", () => {
 
     const noWindow = buildTrendView(base, { mode: "total", adaptive: true })
     assert.deepEqual(noWindow.render, { from: 0, to: 2 })
+    const barsOnly = buildTrendView(base, { mode: "total", adaptive: true, ribbon: false })
+    assert.deepEqual(barsOnly.ribbon.polygons, [])
+    assert.equal(barsOnly.ribbon.max, 100)
+  })
+
+  test("chunked prewarm matches the synchronous model across slices", async () => {
+    const steps = [
+      tokenStep({ id: "s1", prompt: 300 }),
+      tokenStep({
+        id: "s2",
+        turn: 2,
+        prompt: 10,
+        headerMissing: true,
+        byCategory: { ...zero(), system: 1, tools: 1, user: 1 },
+      }),
+      tokenStep({ id: "s3", turn: 2, step: 2, prompt: 10, byCategory: { ...zero(), user: 2, system: 1, tools: 1 } }),
+      tokenStep({ id: "s4", turn: 3, prompt: 100, byCategory: { ...zero(), assistant: 60, reasoning: 40 } }),
+    ]
+    const events = [
+      { id: "e1", at: at(1), kind: "skill" as const, turn: 1, step: 1, stepID: "s1", failed: false },
+      { id: "e2", at: at(2), kind: "error" as const, turn: 2, step: 1, stepID: "s2", failed: true },
+    ]
+    const params = { ...baseParams, tokenSteps: steps, events }
+    let yields = 0
+    const yieldNow = async () => {
+      yields += 1
+    }
+    const variants = [
+      params,
+      { ...params, browserOpen: "user" as const },
+      { ...params, browserOpen: "system" as const, browserFlat: true },
+      { ...params, granularity: "turn" as const, tokenTurns: [tokenTurn({ id: "s1", prompt: 300 }), tokenTurn({ id: "s3", turn: 2, prompt: 10, headerMissing: true })] },
+      { ...params, view: "overview" as const },
+    ]
+    for (const variant of variants) {
+      const sync = buildTrendBase(variant)
+      yields = 0
+      const chunked = await buildTrendBaseChunked(variant, yieldNow, 2)
+      assert.deepEqual(chunked, sync)
+      assert.ok(yields >= 3)
+    }
+    assert.equal(trendBaseCacheKey("b", { granularity: "step", browserFlat: false, browserOpen: undefined }, "browser"), trendBaseCacheKey("b", { granularity: "step", browserFlat: true, browserOpen: undefined }, "browser"))
+    assert.notEqual(trendBaseCacheKey("b", { granularity: "step", browserFlat: false, browserOpen: "user" }, "browser"), trendBaseCacheKey("b", { granularity: "step", browserFlat: true, browserOpen: "user" }, "browser"))
   })
 
   test("filters milestone groups and keeps flag rows", () => {
@@ -293,6 +337,9 @@ describe("timing model", () => {
     assert.equal(base.keyIndex.get("a2"), 1)
     assert.equal(base.ribbon.max, 1200)
     assert.deepEqual(base.ribbon.polygons.map((polygon) => polygon.key), ["ttft", "reasoning", "text", "toolArgs", "other"])
+    const barsOnly = buildTimingBase({ view: "browser", stepTiming: rows, granularity: "step", t, ribbon: false })
+    assert.deepEqual(barsOnly.ribbon.polygons, [])
+    assert.equal(barsOnly.ribbon.max, base.ribbon.max)
     assert.equal(timingTrendLabel(t, timingStep({ turn: 2, step: 3 })), "Turn 2 · step 3")
     assert.deepEqual(base.groups, [
       { turn: 1, count: 1, key: "a1" },
@@ -303,6 +350,80 @@ describe("timing model", () => {
     assert.equal(active !== undefined && "id" in active ? active.id : undefined, "a2")
     const selected = timingTrendActiveOf(base, undefined, undefined)
     assert.equal(selected !== undefined && "id" in selected ? selected.id : undefined, "a3")
+  })
+
+  test("host-precomputed timing summary and turn rows match the local build", () => {
+    const summary = timingSummaryOf(rows)
+    assert.equal(summary.max, base.ribbon.max)
+    assert.deepEqual(summary.groups, base.groups)
+    assert.equal(summary.wall, base.wall)
+    const turns = buildTurnTiming(rows)
+    const host = buildTimingBase({
+      view: "browser",
+      stepTiming: rows,
+      turnTiming: turns,
+      summary: timingSummaryOf(turns),
+      granularity: "turn",
+      t,
+    })
+    assert.deepEqual(host.turnTiming, turns)
+    assert.deepEqual(host.groups, [
+      { turn: 1, count: 1, key: "turn:1" },
+      { turn: 2, count: 1, key: "turn:2" },
+    ])
+  })
+
+  test("timing summary covers non-split segments, tools and empty rows", () => {
+    const nonSplit = timingSummaryOf([
+      timingStep({
+        id: "n1",
+        ttft: undefined,
+        split: false,
+        gen: 500,
+        reasoning: 0,
+        text: 0,
+        toolArgs: 0,
+        genLeftover: 0,
+        tool: 20,
+        overhead: 0,
+        question: 0,
+      }),
+    ])
+    assert.deepEqual(nonSplit.order, ["gen", "tools"])
+    assert.equal(nonSplit.max, 520)
+    const empty = timingSummaryOf([
+      timingStep({
+        id: "z1",
+        ttft: undefined,
+        split: false,
+        gen: 0,
+        reasoning: 0,
+        text: 0,
+        toolArgs: 0,
+        genLeftover: 0,
+        tool: 0,
+        overhead: 0,
+        question: 0,
+        wall: 0,
+      }),
+      timingStep({
+        id: "z2",
+        ttft: 0,
+        split: true,
+        gen: 0,
+        reasoning: 0,
+        text: 0,
+        toolArgs: 0,
+        genLeftover: 0,
+        tool: 0,
+        overhead: 0,
+        question: 100,
+        wall: 0,
+      }),
+    ])
+    assert.deepEqual(empty.order, [])
+    assert.equal(empty.max, 1)
+    assert.deepEqual(empty.groups, [{ turn: 1, count: 2, key: "z2" }])
   })
 
   test("maps linked keys between trend and timing rows", () => {
@@ -374,6 +495,10 @@ describe("trend render smoke", () => {
       turnTiming: buildTurnTiming(stepTiming),
       costStats: buildCost(messages, undefined),
       turnCount: index.turnCount,
+      toolCallCount: 0,
+      sessionSpan: 0,
+      stepCount: index.steps.length,
+      latestStep: index.steps[index.steps.length - 1],
       eventCounts: index.eventCounts,
       eventTotal: index.eventTotal,
       commandCount: 0,
@@ -396,7 +521,21 @@ describe("trend render smoke", () => {
     const images = host.__images
     const env: any = {
       state,
-      services: { Images: images, I18n: { Locale: () => ({ id: "en" }) } },
+      services: {
+        Images: images,
+        I18n: { Locale: () => ({ id: "en" }) },
+        Server: {
+          async RpcAsync(_id: string, method: string) {
+            if (method !== "brief") return { ok: false, status: 404, text: "", json: undefined }
+            return {
+              ok: true,
+              status: 200,
+              text: "",
+              json: { output: { brief: { inputs: [], response: [{ id: "a1", kind: "reply", preview: "the answer", text: "the answer", name: "Reply", tokens: 2, messageID: "a1" }] } } },
+            }
+          },
+        },
+      },
       changed: { Version: () => 0, Fire: () => {} },
       editors: {},
       activeUi: undefined,
@@ -423,7 +562,14 @@ describe("trend render smoke", () => {
     memory.view = "browser"
     memory.ui.view = "browser"
     env.activeUi = memory.ui
-    const view = { Memo: (_key: string, _version: string, build: () => any) => build(), Handler: (fn: any) => fn }
+    const memoVersions = new Map<string, string>()
+    const view = {
+      Memo: (key: string, version: string, build: () => any) => {
+        memoVersions.set(key, version)
+        return build()
+      },
+      Handler: (fn: any) => fn,
+    }
     const r: any = {
       env,
       view,
@@ -586,5 +732,30 @@ describe("trend render smoke", () => {
     assert.notEqual(findParent(timingZoomed, timingReset)?.props.wrap, true, "timing zoom chip stays inline with its segment buttons")
     timingReset.props.onPress({})
     assert.equal(memory.ui.timingZoom, 1)
+
+    // Brief updates reuse the chart and detail card memos so they do not flash the whole trend card.
+    for (let index = 0; index < 12; index++) await new Promise((resolve) => setTimeout(resolve, 0))
+    renderTrendSection(r, base)
+    const briefs = ds.cache.briefs as any
+    const briefEntry = briefs.map.get("a1")
+    assert.ok(briefEntry !== undefined)
+    const chartMemo = memoVersions.get("trend-chart")
+    const detailMemo = memoVersions.get("trend-detail-card")
+    const briefMemo = memoVersions.get("trend-brief-card")
+    briefEntry.version += 1
+    renderTrendSection(r, base)
+    assert.equal(memoVersions.get("trend-chart"), chartMemo)
+    assert.equal(memoVersions.get("trend-detail-card"), detailMemo)
+    assert.notEqual(memoVersions.get("trend-brief-card"), briefMemo)
+
+    // Identical SVG output after an analysis refresh reuses the same host image handle.
+    const svgCount = host.__svgs.length
+    const chartImage = findKey(renderTrendSection(r, base), "trend-surface")?.props.image
+    ds.analysis = { ...ds.analysis, revision: 2 } as any
+    ds.revision = 2
+    ds.analysisVersion = 2
+    const refreshed = renderTrendSection(r, sessionBaseOf(env, ds, "browser"))
+    assert.equal(host.__svgs.length, svgCount)
+    assert.equal(findKey(refreshed, "trend-surface")?.props.image, chartImage)
   })
 })
