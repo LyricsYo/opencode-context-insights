@@ -79,6 +79,9 @@ const PARTIAL_SCAN_MESSAGES = 200
 // Tool scan requests cross many chunk RPCs; transient failures/stale snapshots retry with a short backoff.
 const TOOL_SCAN_MAX_ATTEMPTS = 3
 const TOOL_SCAN_RETRY_MS = 100
+const ANALYSIS_MAX_ATTEMPTS = 3
+const OVERVIEW_MAX_ATTEMPTS = 3
+const RPC_RETRY_MS = 150
 // Count user messages (small payloads) to anchor partial turn numbers at the real end of the session.
 const TURN_COUNT_LIMIT = 50
 const TURN_COUNT_MAX_PAGES = 100
@@ -529,34 +532,134 @@ async function fetchChunkRows(
   base: ChunkInput,
   part: string,
   key: string,
+  startOffset = 0,
 ): Promise<ChunkRowsResult> {
   const rows: unknown[] = []
+  let offset = Math.max(0, Math.floor(startOffset))
   for (;;) {
     const chunk = (await rpcCall(rt, ds.serverId, ds.directory, method, {
       ...base,
       part,
       key,
-      offset: rows.length,
+      offset,
     })) as (ChunkEnvelope & { readonly revision?: number }) | undefined
     if (rt.state.revoked) return {}
     if (chunk === null || chunk === undefined || typeof chunk !== "object") return {}
     if (chunk.stale === true) return { stale: true }
     if (chunk.chunked !== true || !Array.isArray(chunk.rows)) return {}
     for (const row of chunk.rows) rows.push(row)
-    const total = typeof chunk.rowCount === "number" ? chunk.rowCount : rows.length
-    if (chunk.rows.length === 0 || rows.length >= total) return { rows }
+    const total = typeof chunk.rowCount === "number" ? chunk.rowCount : offset + chunk.rows.length
+    offset += chunk.rows.length
+    if (chunk.rows.length === 0 || offset >= total) return { rows }
   }
 }
 
 const ANALYSIS_PARTS = ["steps", "tokenSteps", "stepTiming"] as const
+const ANALYSIS_PATCH_PARTS = ["messageIds", "steps", "tokenSteps", "stepTiming"] as const
+type AnalysisPatchPart = (typeof ANALYSIS_PATCH_PARTS)[number]
 const TOOL_SCAN_PARTS = ["commands", "files"] as const
+
+interface AnalysisPatchBase {
+  readonly key: string
+  readonly messageIds: number
+  readonly steps: number
+  readonly tokenSteps: number
+  readonly stepTiming: number
+}
+
+interface AnalysisPatchData {
+  readonly ranges: Record<AnalysisPatchPart, number>
+  readonly rows: Record<AnalysisPatchPart, readonly unknown[]>
+}
+
+interface AnalysisFetchResult {
+  readonly payload?: SessionAnalysisPayload
+  readonly stale?: boolean
+  readonly key?: string
+  readonly patch?: AnalysisPatchData
+}
+
+/** Existing analysis can be patched when only the live revision changed, not its inputs. */
+function analysisPatchBaseOf(ds: Dataset, stamp: string): AnalysisPatchBase | undefined {
+  const analysis = ds.analysis
+  const key = ds.cache.analysisKey as string | undefined
+  const cachedStamp = ds.cache.analysisStamp as string | undefined
+  if (analysis === undefined || ds.loadingHistory === true || typeof key !== "string" || key === "" || typeof cachedStamp !== "string") {
+    return undefined
+  }
+  if (stamp.slice(stamp.indexOf("|")) !== cachedStamp.slice(cachedStamp.indexOf("|"))) return undefined
+  return {
+    key,
+    messageIds: analysis.messageIds.length,
+    steps: analysis.steps.length,
+    tokenSteps: analysis.tokenSteps.length,
+    stepTiming: analysis.stepTiming.length,
+  }
+}
 
 async function fetchAnalysis(
   rt: Runtime,
   ds: Dataset,
   children: readonly unknown[],
-): Promise<{ payload?: SessionAnalysisPayload; stale?: boolean }> {
+  patchBase?: AnalysisPatchBase,
+): Promise<AnalysisFetchResult> {
   const base: ChunkInput = { ...sessionInput(ds), children }
+  if (patchBase !== undefined) {
+    const patch = (await rpcCall(rt, ds.serverId, ds.directory, "analyze", {
+      ...base,
+      part: "patch",
+      key: patchBase.key,
+    })) as (ChunkEnvelope & { readonly patch?: boolean; readonly ranges?: Record<string, unknown> }) | undefined
+    if (rt.state.revoked) return {}
+    if (patch !== null && patch !== undefined && typeof patch === "object") {
+      if (patch.chunked === true && patch.patch === true && typeof patch.key === "string" && patch.ranges !== null && typeof patch.ranges === "object") {
+        const ranges = {} as Record<AnalysisPatchPart, number>
+        let valid = true
+        for (const part of ANALYSIS_PATCH_PARTS) {
+          const raw = patch.ranges[part]
+          if (typeof raw !== "number" || !Number.isFinite(raw)) {
+            valid = false
+            break
+          }
+          const from = Math.floor(raw)
+          if (from < 0 || from > patchBase[part]) {
+            valid = false
+            break
+          }
+          ranges[part] = from
+        }
+        if (valid) {
+          const rows = {} as Record<AnalysisPatchPart, readonly unknown[]>
+          let complete = true
+          for (const part of ANALYSIS_PATCH_PARTS) {
+            const result = await fetchChunkRows(rt, ds, "analyze", base, part, patch.key, ranges[part])
+            if (rt.state.revoked) return {}
+            if (result.rows === undefined) {
+              complete = false
+              break
+            }
+            rows[part] = result.rows
+          }
+          if (complete) {
+            const payload: any = { ...patch }
+            delete payload.chunked
+            delete payload.patch
+            delete payload.key
+            delete payload.ranges
+            delete payload.part
+            delete payload.rowCount
+            delete payload.rows
+            delete payload.stale
+            return { payload: payload as SessionAnalysisPayload, key: patch.key, patch: { ranges, rows } }
+          }
+        }
+      } else if (patch.chunked !== true && typeof (patch as { readonly revision?: unknown }).revision === "number") {
+        // Older hosts ignore unknown parts and return the complete payload; accept it directly.
+        return { payload: patch as unknown as SessionAnalysisPayload }
+      }
+    }
+    if (rt.state.revoked) return {}
+  }
   const core = (await rpcCall(rt, ds.serverId, ds.directory, "analyze", { ...base, part: "core" })) as
     | (SessionAnalysisPayload & ChunkEnvelope)
     | undefined
@@ -566,9 +669,10 @@ async function fetchAnalysis(
   if (core.chunked !== true) return { payload: core }
   if (core.stale === true) return { stale: true }
   if (typeof core.key !== "string" || core.key === "") return {}
+  const key = core.key
   const parts: Record<string, unknown[]> = {}
   for (const part of ANALYSIS_PARTS) {
-    const result = await fetchChunkRows(rt, ds, "analyze", base, part, core.key)
+    const result = await fetchChunkRows(rt, ds, "analyze", base, part, key)
     if (result.stale === true) return { stale: true }
     if (result.rows === undefined) return {}
     parts[part] = result.rows
@@ -580,7 +684,7 @@ async function fetchAnalysis(
   delete payload.part
   delete payload.rowCount
   delete payload.rows
-  return { payload: payload as SessionAnalysisPayload }
+  return { payload: payload as SessionAnalysisPayload, key }
 }
 
 async function fetchToolScan(
@@ -641,27 +745,42 @@ export function requestAnalysis(rt: Runtime, ds: Dataset, attempt = 0): void {
   const workspaceAtRequest = ds.directory
   const childrenKeyAtRequest = costInput.key
   const childrenAtRequest = costInput.children
+  const patchBase = analysisPatchBaseOf(ds, stamp)
   spawnTask(async () => {
     let retry = false
+    let retryDelay = 0
     try {
-      const result = await fetchAnalysis(rt, ds, childrenAtRequest)
+      const result = await fetchAnalysis(rt, ds, childrenAtRequest, patchBase)
       if (rt.state.revoked) return
       if (result.stale === true) {
         retry = true
         return
       }
-      const payload = result.payload
+      let payload = result.payload
       if (payload === null || payload === undefined || typeof payload.revision !== "number") {
         if (ds.loadingHistory !== true) {
-          ds.analysisFailed = true
-          rt.fire()
+          retry = true
+          retryDelay = RPC_RETRY_MS
         }
         return
       }
-      if (payload.revision < ds.revision) {
-        retry = true
-        return
+      if (result.patch !== undefined) {
+        const previous = ds.analysis
+        if (previous === undefined) {
+          retry = true
+          return
+        }
+        const existing = previous as unknown as Record<AnalysisPatchPart, readonly unknown[]>
+        const merged = {} as Record<AnalysisPatchPart, readonly unknown[]>
+        for (const part of ANALYSIS_PATCH_PARTS) {
+          // Share untouched row objects so only the small array containers and tail rows are new.
+          const target = existing[part].slice(0, result.patch.ranges[part]) as unknown[]
+          for (const row of result.patch.rows[part]) target.push(row)
+          merged[part] = target
+        }
+        payload = { ...payload, ...merged } as SessionAnalysisPayload
       }
+      ds.cache.analysisKey = result.key
       const nextVersion = (ds.analysisVersion ?? 0) + 1
       // While Details is already on screen, prepare the new chart models off-slice and commit the
       // analysis + caches in one shot. The visible tree stays mounted (no loading card, no scroll reset).
@@ -685,10 +804,6 @@ export function requestAnalysis(rt: Runtime, ds: Dataset, attempt = 0): void {
         for (;;) {
           await buildBrowserWarmModels(rt, target, source, ui)
           if (rt.state.revoked) return
-          if (payload.revision < ds.revision) {
-            retry = true
-            return
-          }
           const nextUi = browserWarmUiOf(ds)
           if (sameBrowserWarmUi(ui, nextUi)) break
           ui = nextUi
@@ -699,8 +814,10 @@ export function requestAnalysis(rt: Runtime, ds: Dataset, attempt = 0): void {
         ds.revision = payload.revision
         ds.toolScanFailed = false
       }
-      if (typeof payload.priceVersion === "number" && payload.priceVersion > priceVersionOf(rt.state, ds.directory)) {
-        rt.state.priceVersions.set(ds.directory, payload.priceVersion)
+      const currentPriceVersion = priceVersionOf(rt.state, ds.directory)
+      const hostPriceVersion = typeof payload.priceVersion === "number" ? payload.priceVersion : currentPriceVersion
+      if (typeof payload.priceVersion === "number" && hostPriceVersion > currentPriceVersion) {
+        rt.state.priceVersions.set(ds.directory, hostPriceVersion)
       }
       if (stagedCache !== undefined) {
         ds.cache.trendBase = stagedCache.trendBase
@@ -716,20 +833,15 @@ export function requestAnalysis(rt: Runtime, ds: Dataset, attempt = 0): void {
         ds.overviewVersion = nextVersion
       }
       if (ds.loadingHistory !== true) ds.cache.historyPartial = false
-      const hostPriceVersion = typeof payload.priceVersion === "number" ? payload.priceVersion : priceVersionOf(rt.state, ds.directory)
-      const headersOk = headersSigOf(ds) === headersAtRequest
-      const workspaceOk = ds.directory === workspaceAtRequest
-      const childrenOk = costInputOf(rt, ds).key === childrenKeyAtRequest
-      const priceCurrent = hostPriceVersion >= priceVersionOf(rt.state, ds.directory)
-      if (headersOk && workspaceOk && childrenOk && priceCurrent) {
-        // Keep the host's newer price version so a still-pending price RPC does not force a second pass.
-        ds.cache.analysisStamp = `${ds.revision}|${ds.directory}|${headersAtRequest}|${hostPriceVersion}|${childrenKeyAtRequest}`
-      } else if (headersOk && workspaceOk && childrenOk && attempt >= 1) {
-        // The host is authoritative after a retry: adopt its version instead of looping.
-        rt.state.priceVersions.set(ds.directory, hostPriceVersion)
-        ds.cache.analysisStamp = `${ds.revision}|${ds.directory}|${headersAtRequest}|${hostPriceVersion}|${childrenKeyAtRequest}`
-      } else {
+      if (hostPriceVersion < currentPriceVersion && attempt < 1) {
+        // One retry lets the next response adopt the host's authoritative price version.
+        ds.cache.analysisStamp = undefined
         retry = true
+      } else {
+        if (hostPriceVersion < currentPriceVersion) rt.state.priceVersions.set(ds.directory, hostPriceVersion)
+        // Stamp the exact snapshot that was loaded; if live state changed during the transfer the
+        // next request sees a different stamp and refreshes without treating this pass as a failure.
+        ds.cache.analysisStamp = `${payload.revision}|${workspaceAtRequest}|${headersAtRequest}|${hostPriceVersion}|${childrenKeyAtRequest}`
       }
       bumpRevs(rt.state, "data")
       // Keep the compact analysis only; when Details is visible but not yet painted (or hidden),
@@ -746,11 +858,16 @@ export function requestAnalysis(rt: Runtime, ds: Dataset, attempt = 0): void {
         // While history pages are still streaming, let the next progress checkpoint (or the
         // final load completion) request a fresh snapshot instead of retrying stale chunks.
         if (ds.loadingHistory === true) return
-        if (attempt < 2) requestAnalysis(rt, ds, attempt + 1)
-        else {
-          ds.analysisFailed = true
-          ds.cache.historyPartial = false
-          rt.fire()
+        if (attempt < ANALYSIS_MAX_ATTEMPTS - 1) {
+          if (retryDelay > 0) await yieldSlice(retryDelay)
+          requestAnalysis(rt, ds, attempt + 1)
+        } else {
+          const overviewUsable = panelMemoryOf(ds.id).ui.view === "overview" && ds.overview !== undefined
+          if (ds.analysis === undefined && !overviewUsable) {
+            ds.analysisFailed = true
+            ds.cache.historyPartial = false
+            rt.fire()
+          }
         }
       }
     }
@@ -761,6 +878,10 @@ function applyIngest(ds: Dataset, response: any, mode: "reset" | "append" | "ups
   if (response === null || typeof response !== "object") return false
   if (typeof response.revision !== "number" || typeof response.count !== "number") return false
   // Concurrent tail/history ingests can resolve out of order; never regress to an older snapshot.
+  if (mode === "reset") {
+    ds.cache.analysisKey = undefined
+    ds.cache.analysisStamp = undefined
+  }
   if (mode === "reset" || response.revision >= ds.revision) {
     ds.revision = response.revision
     ds.messageCount = response.count
@@ -963,59 +1084,67 @@ export function requestOverview(rt: Runtime, ds: Dataset, attempt = 0): void {
   const priceAtRequest = priceVersionOf(rt.state, ds.directory)
   spawnTask(async () => {
     let retry = false
+    let retryDelay = 0
     try {
       const response = await rpcCall(rt, ds.serverId, ds.directory, "overview", {
         ...sessionInput(ds),
         children: costInput.children,
       })
       if (rt.state.revoked) return
-      const payload = response?.available === true ? (response.payload as SessionAnalysisPayload | undefined) : undefined
-      if (payload !== null && payload !== undefined && typeof payload.revision === "number") {
-        if (payload.revision < ds.revision) {
-          retry = true
+      if (response === null || typeof response !== "object") {
+        retry = true
+        retryDelay = RPC_RETRY_MS
+        return
+      }
+      const payload = response.available === true ? (response.payload as SessionAnalysisPayload | undefined) : undefined
+      if (response.available !== true) {
+        if (ds.overview === undefined) {
+          // Old host or no SQLite access: keep the slow REST path working.
+          ds.cache.overviewFast = false
+          ds.cache.overviewUnavailable = true
+          startHistoryLoad(rt, ds)
           return
         }
-        const nextVersion = (ds.overviewVersion ?? 0) + 1
-        if (payload.revision > ds.revision) ds.revision = payload.revision
-        ds.messageCount = typeof payload.messageCount === "number" ? payload.messageCount : ds.messageCount
-        ds.overview = payload
-        ds.overviewVersion = nextVersion
-        ds.overviewPending = false
-        ds.loaded = true
-        ds.loadError = undefined
-        ds.analysisFailed = false
-        ds.cache.overviewFast = true
-        ds.cache.overviewUnavailable = false
-        ds.cache.historyPartial = false
-        rememberTailIds(ds, response.tailIds)
-        ds.cache.overviewStamp = `${ds.revision}|${directoryAtRequest}|${headersAtRequest}|${priceAtRequest}|${costInput.key}`
-        if (
-          headersSigOf(ds) !== headersAtRequest ||
-          ds.directory !== directoryAtRequest ||
-          priceVersionOf(rt.state, ds.directory) !== priceAtRequest ||
-          costInputOf(rt, ds).key !== costInput.key
-        ) {
-          ds.cache.overviewAgain = true
-        }
-        bumpRevs(rt.state, "data")
-        bumpRevs(rt.state, "structure")
-        bumpRevs(rt.state, "settle")
-        if (ds.cache.tailDeferred === true) {
-          ds.cache.tailDeferred = false
-          scheduleTail(rt, ds)
-        }
+        ds.cache.overviewStamp = undefined
         rt.fire()
         return
       }
-      if (ds.overview === undefined) {
-        // Old host or no SQLite access: keep the slow REST path working.
-        ds.cache.overviewFast = false
-        ds.cache.overviewUnavailable = true
-        startHistoryLoad(rt, ds)
+      if (payload === null || payload === undefined || typeof payload.revision !== "number") {
+        retry = true
+        retryDelay = RPC_RETRY_MS
         return
       }
-      ds.cache.overviewStamp = undefined
+      const nextVersion = (ds.overviewVersion ?? 0) + 1
+      if (payload.revision > ds.revision) ds.revision = payload.revision
+      ds.messageCount = typeof payload.messageCount === "number" ? payload.messageCount : ds.messageCount
+      ds.overview = payload
+      ds.overviewVersion = nextVersion
+      ds.overviewPending = false
+      ds.loaded = true
+      ds.loadError = undefined
+      ds.analysisFailed = false
+      ds.cache.overviewFast = true
+      ds.cache.overviewUnavailable = false
+      ds.cache.historyPartial = false
+      rememberTailIds(ds, response.tailIds)
+      ds.cache.overviewStamp = `${payload.revision}|${directoryAtRequest}|${headersAtRequest}|${priceAtRequest}|${costInput.key}`
+      if (
+        headersSigOf(ds) !== headersAtRequest ||
+        ds.directory !== directoryAtRequest ||
+        priceVersionOf(rt.state, ds.directory) !== priceAtRequest ||
+        costInputOf(rt, ds).key !== costInput.key
+      ) {
+        ds.cache.overviewAgain = true
+      }
+      bumpRevs(rt.state, "data")
+      bumpRevs(rt.state, "structure")
+      bumpRevs(rt.state, "settle")
+      if (ds.cache.tailDeferred === true) {
+        ds.cache.tailDeferred = false
+        scheduleTail(rt, ds)
+      }
       rt.fire()
+      return
     } finally {
       if (rt.state.revoked) {
         ds.overviewPending = false
@@ -1031,7 +1160,8 @@ export function requestOverview(rt: Runtime, ds: Dataset, attempt = 0): void {
         ds.overviewPending = false
         requestOverview(rt, ds)
       } else if (retry) {
-        if (attempt < 2) {
+        if (attempt < OVERVIEW_MAX_ATTEMPTS - 1) {
+          if (retryDelay > 0) await yieldSlice(retryDelay)
           ds.overviewPending = false
           requestOverview(rt, ds, attempt + 1)
         } else {
@@ -1040,6 +1170,8 @@ export function requestOverview(rt: Runtime, ds: Dataset, attempt = 0): void {
             ds.cache.overviewFast = false
             ds.cache.overviewUnavailable = true
             startHistoryLoad(rt, ds)
+          } else {
+            ds.cache.overviewStamp = undefined
           }
           rt.fire()
         }
@@ -1087,6 +1219,8 @@ function startHistoryLoad(rt: Runtime, ds: Dataset): void {
   ds.loadingHistory = true
   ds.cache.historyPartial = true
   ds.cache.tailDeferred = false
+  ds.cache.analysisKey = undefined
+  ds.cache.analysisStamp = undefined
   ds.loadError = undefined
   rt.bump("ui")
   let progressAt = -1
@@ -1152,6 +1286,9 @@ export function refreshSession(rt: Runtime, sessionId: string, serverId = "local
   ds.cache.infoFailed = false
   ds.analysisFailed = false
   ds.cache.overviewStamp = undefined
+  ds.cache.analysisStamp = undefined
+  ds.cache.analysisKey = undefined
+  if (ds.loadingHistory !== true) ds.cache.overviewUnavailable = false
   ds.toolScanFailed = false
   ds.snapshotLoaded = false
   reloadHeaders(rt, ds)
@@ -1489,8 +1626,15 @@ export function retryListScans(rt: Runtime, ds: Dataset): void {
 /** Request the detailed header snapshot for a timestamp, caching by system/tools hashes. */
 /** Retry the host analysis after an explicit user action. */
 export function retryAnalysis(rt: Runtime, ds: Dataset): void {
-  if (ds.analysisPending === true) return
   ds.analysisFailed = false
+  if (ds.analysisPending === true) {
+    ds.analysisAgain = true
+    rt.fire()
+    return
+  }
+  ds.cache.analysisKey = undefined
+  ds.cache.analysisStamp = undefined
+  ds.cache.overviewStamp = undefined
   requestAnalysis(rt, ds)
   rt.fire()
 }

@@ -26,7 +26,7 @@ import {
   fleetStatusColor,
 } from "./fleetModel.ts"
 import {
-  buildFleetTimelineSvg,
+  buildFleetTimelineShapes,
   fleetTreeLinksSvg,
   fleetSetKey,
   fleetTickCount,
@@ -40,6 +40,7 @@ import {
   fleetSetHover,
   fleetTogglePin,
 } from "./fleetUi.ts"
+import { imageVersion, resolveTransparentImage, type SvgImageState } from "./charts.ts"
 import {
   anchoredScrollLeft,
   clampZoom,
@@ -48,25 +49,48 @@ import {
   zoomAnchorOf,
   zoomLabelOf,
 } from "./overviewZoom.ts"
-import { Dot, PressButton, handler, hex, kids, type RenderCtx } from "./render.ts"
+import { colorWithAlpha, Dot, PressButton, handler, hex, kids, type RenderCtx } from "./render.ts"
 import { spawnTask } from "./data.ts"
 import { ui } from "./host.ts"
 
-interface ImageSlotEntry {
+interface FleetImageEntry {
   readonly key: string
   readonly image: any
-  tick: number
+  readonly status: string
 }
 
-interface ImageStore {
-  readonly slots: Map<string, ImageSlotEntry>
-  tick: number
+interface FleetImageSlot {
+  current?: FleetImageEntry
+  pending?: FleetImageEntry
+  readonly retired: FleetImageEntry[]
 }
 
-const imageStores = new WeakMap<object, ImageStore>()
+const fleetImageStores = new WeakMap<object, Map<string, FleetImageSlot>>()
 const MAX_IMAGE_SLOTS = 8
+const MAX_RETIRED_IMAGES = 2
+const FLEET_TREE_MAX_H = 420
+const FLEET_CARD_H = 112
+const FLEET_SCROLLBAR_PX = 8
+const FLEET_SCROLLBAR_THUMB_PX = 4
+const FLEET_SCROLLBAR_MIN_THUMB = 24
 
-/** Keep one SVG image per active fleet slot and release the oldest when the VM image budget fills. */
+interface FleetScrollGeometry {
+  readonly left: number
+  readonly top: number
+  readonly maxLeft: number
+  readonly maxTop: number
+  readonly viewportW: number
+  readonly viewportH: number
+  readonly contentW: number
+  readonly contentH: number
+  readonly offsetX: number
+  readonly transparent: SvgImageState | undefined
+}
+
+/**
+ * Keep the current fleet SVG on screen while the next viewport frame decodes, and retain a few
+ * recent frames so dragging never releases a texture the host may still be drawing.
+ */
 function fleetSvgImageFor(
   r: RenderCtx,
   slot: string,
@@ -77,17 +101,10 @@ function fleetSvgImageFor(
   if (images === undefined || images === null || typeof images.FromSvg !== "function") {
     return { image: undefined, status: "none" }
   }
-  let store = imageStores.get(images)
-  if (store === undefined) {
-    store = { slots: new Map<string, ImageSlotEntry>(), tick: 0 }
-    imageStores.set(images, store)
-  }
-  const stateOf = (image: any): any => {
-    try {
-      return typeof images.State === "function" ? images.State(image) : undefined
-    } catch {
-      return undefined
-    }
+  let slots = fleetImageStores.get(images)
+  if (slots === undefined) {
+    slots = new Map()
+    fleetImageStores.set(images, slots)
   }
   const release = (image: any): void => {
     try {
@@ -96,45 +113,117 @@ function fleetSvgImageFor(
       // image release is best-effort
     }
   }
-  const existing = store.slots.get(slot)
-  if (existing !== undefined) {
-    if (existing.key === key) {
-      const state = stateOf(existing.image)
-      if (state === undefined || state === null || state.status !== "failed") {
-        store.tick += 1
-        existing.tick = store.tick
-        return { image: existing.image, status: state?.status ?? "loaded" }
+  let state = slots.get(slot)
+  if (state === undefined) {
+    state = { retired: [] }
+    slots.set(slot, state)
+    if (slots.size > MAX_IMAGE_SLOTS) {
+      const oldestKey = slots.keys().next().value as string
+      const dead = slots.get(oldestKey)
+      if (dead !== undefined) {
+        if (dead.current !== undefined) release(dead.current.image)
+        if (dead.pending !== undefined) release(dead.pending.image)
+        for (const entry of dead.retired) release(entry.image)
       }
+      slots.delete(oldestKey)
     }
-    release(existing.image)
-    store.slots.delete(slot)
+  } else {
+    slots.delete(slot)
+    slots.set(slot, state)
   }
-  if (store.slots.size >= MAX_IMAGE_SLOTS) {
-    let oldestKey: string | undefined
-    let oldestTick = Number.POSITIVE_INFINITY
-    for (const [candidate, entry] of store.slots) {
-      if (entry.tick < oldestTick) {
-        oldestTick = entry.tick
-        oldestKey = candidate
+  const statusOf = (entry: FleetImageEntry): string => {
+    try {
+      const current = typeof images.State === "function" ? images.State(entry.image) : undefined
+      return typeof current?.status === "string" ? current.status : entry.status
+    } catch {
+      return entry.status
+    }
+  }
+  const resultOf = (display: FleetImageEntry, pending?: FleetImageEntry): { image: any; status: string } => {
+    const shown = `${statusOf(display)}:${String(display.image)}`
+    return pending === undefined
+      ? { image: display.image, status: shown }
+      : { image: display.image, status: `${shown}|${statusOf(pending)}:${String(pending.image)}` }
+  }
+  const retire = (entry: FleetImageEntry): void => {
+    state.retired.push(entry)
+    while (state.retired.length > MAX_RETIRED_IMAGES) release(state.retired.shift()!.image)
+  }
+  const create = (): FleetImageEntry | undefined => {
+    let image: any
+    try {
+      image = images.FromSvg(make())
+    } catch {
+      image = undefined
+    }
+    if (image === undefined || image === null) return undefined
+    return {
+      key,
+      image,
+      status: (() => {
+        try {
+          const next = typeof images.State === "function" ? images.State(image) : undefined
+          return typeof next?.status === "string" ? next.status : "loaded"
+        } catch {
+          return "loaded"
+        }
+      })(),
+    }
+  }
+  if (state.pending !== undefined) {
+    const pending = state.pending
+    const pendingStatus = statusOf(pending)
+    if (pending.key === key) {
+      if (pendingStatus === "loading") {
+        if (state.current !== undefined) return resultOf(state.current, pending)
+        return resultOf(pending)
       }
-    }
-    if (oldestKey !== undefined) {
-      const dead = store.slots.get(oldestKey)
-      if (dead !== undefined) release(dead.image)
-      store.slots.delete(oldestKey)
+      state.pending = undefined
+      if (pendingStatus === "loaded") {
+        if (state.current !== undefined) retire(state.current)
+        state.current = { ...pending, status: pendingStatus }
+        return resultOf(state.current)
+      }
+      release(pending.image)
+    } else {
+      state.pending = undefined
+      release(pending.image)
     }
   }
-  let image: any
-  try {
-    image = images.FromSvg(make())
-  } catch {
-    image = undefined
+
+  if (state.current !== undefined) {
+    const currentStatus = statusOf(state.current)
+    if (state.current.key === key) {
+      if (currentStatus === "failed") {
+        release(state.current.image)
+        state.current = undefined
+      } else {
+        return resultOf(state.current)
+      }
+    } else if (currentStatus !== "failed") {
+      const next = create()
+      if (next === undefined) return resultOf(state.current)
+      if (next.status === "loading") {
+        state.pending = next
+        return resultOf(state.current, next)
+      }
+      if (next.status === "failed") {
+        release(next.image)
+        return resultOf(state.current)
+      }
+      retire(state.current)
+      state.current = next
+      return resultOf(state.current)
+    } else {
+      release(state.current.image)
+      state.current = undefined
+    }
   }
-  if (image === undefined || image === null) return { image: undefined, status: "none" }
-  store.tick += 1
-  store.slots.set(slot, { key, image, tick: store.tick })
-  const state = stateOf(image)
-  return { image, status: state?.status ?? "loaded" }
+
+  const created = create()
+  if (created === undefined) return { image: undefined, status: "none" }
+  state.current = created
+  return resultOf(created)
 }
 
 function clearFleetFocus(r: RenderCtx, focusId: string): void {
@@ -159,8 +248,8 @@ export function renderFleetTree(r: RenderCtx, d: FleetDerived, baseVersion: stri
   } else {
     r.ds.cache.fleetFocusSeen = undefined
   }
-  if (focusId !== undefined) clearFleetFocus(r, focusId)
   const layout = d.layout
+  const cache = fleetCacheOf(r.env, r.sessionId)
   const lit = d.lit
   const litKey = fleetSetKey(lit)
   const imageInfo = fleetSvgImageFor(
@@ -170,6 +259,25 @@ export function renderFleetTree(r: RenderCtx, d: FleetDerived, baseVersion: stri
     () => fleetTreeLinksSvg(layout, d.byID, lit),
   )
   const limitsKey = d.forest.nodes.map((node) => `${node.id}:${d.limitOf(node) ?? ""}`).join(",")
+  const viewportW = Math.max(1, d.stageWidth)
+  const viewportH = Math.max(1, Math.min(FLEET_TREE_MAX_H, layout.height))
+  const contentW = Math.max(viewportW, layout.width)
+  const contentH = Math.max(viewportH, layout.height)
+  const maxLeft = Math.max(0, contentW - viewportW)
+  const maxTop = Math.max(0, contentH - viewportH)
+  const offsetX = Math.max(0, Math.round((contentW - layout.width) / 2))
+  let left = Math.round(clampNumber(cache.treeLeft ?? 0, 0, maxLeft))
+  let top = Math.round(clampNumber(cache.treeTop ?? 0, 0, maxTop))
+  if (focusId !== undefined) {
+    const point = layout.points.find((item) => item.id === focusId)
+    if (point !== undefined) {
+      left = Math.round(clampNumber(offsetX + point.x - layout.cardWidth / 2 - 16, 0, maxLeft))
+      top = Math.round(clampNumber(point.y - 16, 0, maxTop))
+    }
+  }
+  if (cache.treeLeft !== left) cache.treeLeft = left
+  if (cache.treeTop !== top) cache.treeTop = top
+  const transparent = maxLeft > 0 || maxTop > 0 ? resolveTransparentImage(r) : undefined
   const version = [
     baseVersion,
     "tree",
@@ -178,18 +286,36 @@ export function renderFleetTree(r: RenderCtx, d: FleetDerived, baseVersion: stri
     fleetIdOf(d.activeOf),
     litKey,
     imageInfo.status,
+    imageVersion(transparent),
     limitsKey,
     focusId ?? "",
     focusGen,
     d.stageWidth,
+    left,
+    top,
   ].join("|")
-  return r.view.Memo("fleet:tree", version, () => buildTree(r, d, imageInfo.image, focusId, focusGen))
+  if (focusId !== undefined) clearFleetFocus(r, focusId)
+  return r.view.Memo("fleet:tree", version, () =>
+    buildTree(r, d, imageInfo.image, {
+      left,
+      top,
+      maxLeft,
+      maxTop,
+      viewportW,
+      viewportH,
+      contentW,
+      contentH,
+      offsetX,
+      transparent,
+    }),
+  )
 }
 
-function buildTree(r: RenderCtx, d: FleetDerived, image: any, focusId?: string, focusGen = 0): any {
+function buildTree(r: RenderCtx, d: FleetDerived, image: any, scroll: FleetScrollGeometry): any {
   const layout = d.layout
   const inspectedId = d.inspected?.id
   const pinnedId = r.ui.fleetPinned
+  const cache = fleetCacheOf(r.env, r.sessionId)
   const canvasChildren: any[] = []
   // Layering: the link SVG is emitted first, before the card boxes. Later siblings paint and
   // hit-test above it, and ui.image has no press handlers, so the links stay pointer-silent.
@@ -215,58 +341,153 @@ function buildTree(r: RenderCtx, d: FleetDerived, image: any, focusId?: string, 
       }),
     )
   }
-  if (focusId !== undefined && focusGen > 0) {
-    const point = layout.points.find((item) => item.id === focusId)
-    if (point !== undefined) {
-      canvasChildren.push(
-        ui.virtualList({
-          key: `fleet-focus-marker:${focusId}:${focusGen}`,
-          pin: { left: point.x, top: point.y },
-          w: 1,
-          h: 1,
-          scrollY: false,
-          count: 1,
-          estimatedRowHeight: 1,
-          version: focusGen,
-          rowKey: () => "marker",
-          scrollToIndex: 0,
-          renderRow: () => ui.box({ w: 1, h: 1, opacity: 0, disabled: true }, []),
-        }),
-      )
-    }
+  const pointerOf = (event: any): { x: number; y: number } => {
+    const x =
+      typeof event?.x === "number" && Number.isFinite(event.x)
+        ? event.x
+        : typeof event?.nx === "number" && Number.isFinite(event.nx)
+          ? event.nx * scroll.viewportW
+          : 0
+    const y =
+      typeof event?.y === "number" && Number.isFinite(event.y)
+        ? event.y
+        : typeof event?.ny === "number" && Number.isFinite(event.ny)
+          ? event.ny * scroll.viewportH
+          : 0
+    return { x, y }
   }
-  const stageWidth = Math.max(d.stageWidth, layout.width)
-  const offsetX = Math.max(0, Math.round((stageWidth - layout.width) / 2))
+  const cardAt = (event: any): FleetNode | undefined => {
+    const point = pointerOf(event)
+    const contentX = point.x - (scroll.offsetX - scroll.left)
+    const contentY = point.y + scroll.top
+    for (const item of layout.points) {
+      if (contentX < item.x - layout.cardWidth / 2 || contentX > item.x + layout.cardWidth / 2) continue
+      if (contentY < item.y || contentY > item.y + FLEET_CARD_H) continue
+      const node = d.byID.get(item.id)
+      if (node !== undefined) return node
+    }
+    return undefined
+  }
+  const onTreeWheel = handler(r, (event: any) => {
+    const dy = Number(event?.dy ?? 0)
+    if (!Number.isFinite(dy) || dy === 0 || scroll.maxTop <= 0) return
+    const current = typeof cache.treeTop === "number" ? cache.treeTop : scroll.top
+    const next = Math.round(clampNumber(current - dy, 0, scroll.maxTop))
+    if (next === current) return
+    cache.treeTop = next
+    r.env.fire()
+  })
+  const overlay: any[] = []
+  if (scroll.maxTop > 0) {
+    // Cards stay visible below; the transparent surface catches wheel scrolling and forwards clicks.
+    overlay.push(
+      ui.surface(
+        {
+          key: "fleet-tree-surface",
+          pin: { left: 0, top: 0 },
+          w: "full",
+          h: scroll.viewportH,
+          image: scroll.transparent?.id,
+          fit: "fill",
+          focusable: false,
+          cursor: "pointer",
+          onScroll: onTreeWheel,
+          onPointerDown: handler(r, (event: any) => {
+            cache.treePress = undefined
+            const button = event?.button
+            if (typeof button === "string" && button !== "left" && button !== "none") return
+            if (typeof button !== "string" && typeof event?.buttons === "number" && (event.buttons & 1) === 0) return
+            const node = cardAt(event)
+            if (node === undefined) return
+            const point = pointerOf(event)
+            cache.treePress = { id: node.id, x: point.x, y: point.y }
+          }),
+          onPointerMove: handler(r, (event: any) => {
+            const buttons = typeof event?.buttons === "number" ? event.buttons : 0
+            if ((buttons & 1) !== 0) return
+            fleetSetHover(r, cardAt(event)?.id)
+          }),
+          onPointerUp: handler(r, (event: any) => {
+            const press = cache.treePress
+            cache.treePress = undefined
+            if (press === undefined) return
+            if (cardAt(event)?.id !== press.id) return
+            const point = pointerOf(event)
+            if (Math.abs(point.x - press.x) > 4 || Math.abs(point.y - press.y) > 4) return
+            fleetTogglePin(r, press.id)
+          }),
+        },
+        undefined,
+      ),
+    )
+  }
+  const hasHorizontal = scroll.maxLeft > 0
+  const hasVertical = scroll.maxTop > 0
+  const scrollbars: any[] = []
+  if (hasHorizontal) {
+    scrollbars.push(
+      fleetScrollbar(r, cache, {
+        key: "fleet-tree-hscroll",
+        horizontal: true,
+        length: Math.max(1, scroll.viewportW - (hasVertical ? FLEET_SCROLLBAR_PX : 0)),
+        viewport: scroll.viewportW,
+        content: scroll.contentW,
+        offset: scroll.left,
+        max: scroll.maxLeft,
+        pin: { left: 0, bottom: 0 },
+        transparent: scroll.transparent,
+        onOffset: (next) => {
+          cache.treeLeft = next
+          r.env.fire()
+        },
+        onScroll: onTreeWheel,
+      }),
+    )
+  }
+  if (hasVertical) {
+    scrollbars.push(
+      fleetScrollbar(r, cache, {
+        key: "fleet-tree-vscroll",
+        horizontal: false,
+        length: Math.max(1, scroll.viewportH - (hasHorizontal ? FLEET_SCROLLBAR_PX : 0)),
+        viewport: scroll.viewportH,
+        content: scroll.contentH,
+        offset: scroll.top,
+        max: scroll.maxTop,
+        pin: { right: 0, top: 0 },
+        transparent: scroll.transparent,
+        onOffset: (next) => {
+          cache.treeTop = next
+          r.env.fire()
+        },
+        onScroll: onTreeWheel,
+      }),
+    )
+  }
   return ui.box(
     {
       key: "fleet-stage",
       w: "full",
-      h: Math.min(420, layout.height),
-      maxH: 420,
-      scrollX: true,
-      scrollY: true,
+      h: scroll.viewportH,
+      clip: true,
       radius: 7,
       fill: hex(r, r.palette.alpha(0.03)),
+      onHover: handler(r, (event: any) => {
+        if (event?.entered === false) fleetSetHover(r, undefined)
+      }),
     },
     [
       ui.box(
         {
           key: "fleet-canvas",
-          w: stageWidth,
+          w: layout.width,
           h: layout.height,
+          pin: { left: scroll.offsetX - scroll.left, top: -scroll.top },
         },
-        [
-          ui.box(
-            {
-              key: "fleet-canvas-inner",
-              w: layout.width,
-              h: layout.height,
-              pin: { left: offsetX, top: 0 },
-            },
-            canvasChildren,
-          ),
-        ],
+        canvasChildren,
       ),
+      ...overlay,
+      ...scrollbars,
     ],
   )
 }
@@ -334,7 +555,7 @@ function buildFleetCard(
       key: `card:${node.id}`,
       pin: { left: point.x - width / 2, top: point.y },
       w: width,
-      h: 112,
+      h: FLEET_CARD_H,
       // CSS border takes 1px of layout on each side; Rune paints the border inside the box.
       px: 9,
       py: 8,
@@ -431,12 +652,112 @@ interface TimelineGeometry {
   readonly ticks: readonly { at: number; position: number }[]
   readonly lit: ReadonlySet<string> | undefined
   readonly selectedId: string | undefined
-  readonly image: any
+  readonly transparent: SvgImageState | undefined
 }
 
 function clampNumber(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min
   return Math.min(Math.max(value, min), Math.max(min, max))
+}
+
+/** One draggable track/thumb pair pinned inside a clipped viewport. */
+function fleetScrollbar(
+  r: RenderCtx,
+  cache: FleetSessionCache,
+  props: {
+    readonly key: string
+    readonly horizontal: boolean
+    readonly length: number
+    readonly viewport: number
+    readonly content: number
+    readonly offset: number
+    readonly max: number
+    readonly pin: { readonly left?: number; readonly top?: number; readonly right?: number; readonly bottom?: number }
+    readonly transparent: SvgImageState | undefined
+    readonly onOffset: (next: number) => void
+    readonly onScroll?: any
+  },
+): any {
+  const length = Math.max(1, Math.round(props.length))
+  const ratio = props.viewport / Math.max(1, props.content)
+  const thumbLength = Math.max(
+    Math.min(length, FLEET_SCROLLBAR_MIN_THUMB),
+    Math.min(length, Math.round(length * ratio)),
+  )
+  const travel = Math.max(1, length - thumbLength)
+  const thumbPos = props.max > 0 ? clampNumber(props.offset / props.max, 0, 1) * travel : 0
+  const horizontal = props.horizontal
+  const axisOf = (event: any): number => {
+    const raw = horizontal ? event?.nx : event?.ny
+    return typeof raw === "number" && Number.isFinite(raw) ? clampNumber(raw, 0, 1) : 0
+  }
+  const applyTrack = (trackPos: number, offset: number): void => {
+    const nextPos = clampNumber(trackPos - offset, 0, travel)
+    const next = props.max <= 0 ? 0 : Math.round((nextPos / travel) * props.max)
+    if (next === props.offset) return
+    props.onOffset(next)
+  }
+  const onPointerDown = (event: any): void => {
+    const trackPos = axisOf(event) * length
+    const inside = trackPos >= thumbPos && trackPos <= thumbPos + thumbLength
+    const offset = inside ? trackPos - thumbPos : thumbLength / 2
+    cache.scrollDrag = { key: props.key, offset }
+    if (!inside) applyTrack(trackPos, offset)
+  }
+  const onPointerMove = (event: any): void => {
+    const drag = cache.scrollDrag
+    if (drag === undefined || drag.key !== props.key) return
+    const buttons = event?.buttons
+    if (buttons !== undefined && (buttons & 1) === 0) return
+    applyTrack(axisOf(event) * length, drag.offset)
+  }
+  const onPointerUp = (): void => {
+    if (cache.scrollDrag?.key === props.key) cache.scrollDrag = undefined
+  }
+  const thumbPin = horizontal
+    ? { left: thumbPos, top: (FLEET_SCROLLBAR_PX - FLEET_SCROLLBAR_THUMB_PX) / 2 }
+    : { left: (FLEET_SCROLLBAR_PX - FLEET_SCROLLBAR_THUMB_PX) / 2, top: thumbPos }
+  return ui.box(
+    {
+      key: `${props.key}-track`,
+      pin: props.pin,
+      w: horizontal ? length : FLEET_SCROLLBAR_PX,
+      h: horizontal ? FLEET_SCROLLBAR_PX : length,
+      radius: FLEET_SCROLLBAR_PX / 2,
+      fill: hex(r, r.palette.alpha(0.06)),
+      clip: FLEET_SCROLLBAR_PX / 2,
+    },
+    kids(
+      ui.box(
+        {
+          key: props.key,
+          pin: thumbPin,
+          w: horizontal ? thumbLength : FLEET_SCROLLBAR_THUMB_PX,
+          h: horizontal ? FLEET_SCROLLBAR_THUMB_PX : thumbLength,
+          radius: FLEET_SCROLLBAR_THUMB_PX / 2,
+          fill: hex(r, r.palette.alpha(0.28)),
+        },
+        [],
+      ),
+      ui.surface(
+        {
+          key: `${props.key}-hit`,
+          pin: { left: 0, top: 0 },
+          w: horizontal ? length : FLEET_SCROLLBAR_PX,
+          h: horizontal ? FLEET_SCROLLBAR_PX : length,
+          image: props.transparent?.id,
+          fit: "fill",
+          focusable: false,
+          cursor: "pointer",
+          ...(props.onScroll === undefined ? {} : { onScroll: props.onScroll }),
+          onPointerDown: handler(r, onPointerDown),
+          onPointerMove: handler(r, onPointerMove),
+          onPointerUp: handler(r, onPointerUp),
+        },
+        undefined,
+      ),
+    ),
+  )
 }
 
 export function renderFleetTimeline(r: RenderCtx, d: FleetDerived, baseVersion: string): any {
@@ -507,31 +828,6 @@ export function renderFleetTimeline(r: RenderCtx, d: FleetDerived, baseVersion: 
   const lit = d.chain
   const selectedId = d.inspected?.id
   const litKey = fleetSetKey(lit)
-  const svgKey = [
-    fleetIdOf(timeline),
-    canvasW,
-    left,
-    top,
-    plotW,
-    bodyH,
-    litKey,
-    selectedId ?? "",
-    r.palette.inkHex,
-  ].join("|")
-  const imageInfo = fleetSvgImageFor(r, `timeline:${r.sessionId}`, svgKey, () =>
-    buildFleetTimelineSvg({
-      timeline,
-      canvasWidth: canvasW,
-      left,
-      top,
-      viewWidth: plotW,
-      viewHeight: bodyH,
-      lit,
-      selectedID: selectedId,
-      ticks,
-      inkHex: r.palette.inkHex,
-    }),
-  )
   const geometry: TimelineGeometry = {
     adaptive,
     plotW,
@@ -548,7 +844,7 @@ export function renderFleetTimeline(r: RenderCtx, d: FleetDerived, baseVersion: 
     ticks,
     lit,
     selectedId,
-    image: imageInfo.image,
+    transparent: resolveTransparentImage(r),
   }
   const version = [
     baseVersion,
@@ -567,7 +863,7 @@ export function renderFleetTimeline(r: RenderCtx, d: FleetDerived, baseVersion: 
     r.ui.fleetPinned ?? "",
     r.ui.fleetHover ?? "",
     r.palette.key,
-    imageInfo.status,
+    imageVersion(geometry.transparent),
   ].join("|")
   return r.view.Memo("fleet:timeline", version, () => buildTimeline(r, d, geometry))
 }
@@ -593,7 +889,7 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
     ticks,
     lit,
     selectedId,
-    image,
+    transparent,
   } = geo
   const duration = Math.max(1, timeline.end - timeline.start)
   const activeNow = fleetTimelineHasActiveNow(timeline)
@@ -615,6 +911,25 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
     const index = Math.floor((top + y) / FLEET_ROW_H)
     if (index < 0 || index >= timeline.rows.length) return undefined
     return timeline.rows[index]
+  }
+
+  const applyViewport = (nextLeft: number, nextTop: number): void => {
+    const boundedLeft = Math.round(clampNumber(nextLeft, 0, maxLeft))
+    const boundedTop = Math.round(clampNumber(nextTop, 0, maxTop))
+    if (adaptive) {
+      if (boundedLeft === left && boundedTop === top) return
+      if (boundedLeft !== left) memory.fleetLeft = boundedLeft
+      if (boundedTop !== top) memory.fleetTop = boundedTop
+      r.env.fire()
+      return
+    }
+    if (boundedLeft === panX && boundedTop === top) return
+    if (boundedLeft !== panX) {
+      memory.fleetLeft = boundedLeft
+      r.ui.fleetPanX = boundedLeft
+    }
+    if (boundedTop !== top) memory.fleetTop = boundedTop
+    r.env.commitUi()
   }
 
   const onScroll = handler(r, (event: any) => {
@@ -652,12 +967,12 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
     }
     let nextLeft = left
     let nextTop = top
-    const horizontalDelta = shift ? dy : dx
+    const horizontalDelta = -(shift ? dy : dx)
     if (maxLeft > 0 && horizontalDelta !== 0) {
       nextLeft = Math.round(clampNumber(left + horizontalDelta, 0, maxLeft))
     }
     if (maxTop > 0 && !shift && dy !== 0) {
-      nextTop = Math.round(clampNumber(top + dy, 0, maxTop))
+      nextTop = Math.round(clampNumber(top - dy, 0, maxTop))
     }
     if (nextLeft === left && nextTop === top) return
     memory.fleetLeft = nextLeft
@@ -877,10 +1192,33 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
   )
 
   const bodyChildren: any[] = []
+  const shapes = buildFleetTimelineShapes({
+    timeline,
+    canvasWidth: canvasW,
+    left,
+    top,
+    viewWidth: plotW,
+    viewHeight: bodyH,
+    lit,
+    selectedID: selectedId,
+    ticks,
+    inkHex: r.palette.inkHex,
+    paint: (color: string, opacity?: number) => colorWithAlpha(r, color, opacity ?? 1),
+  })
+  bodyChildren.push(
+    ui.canvas({
+      key: "fleet-timeline-canvas",
+      w: plotW,
+      h: bodyH,
+      shapes,
+    }),
+  )
   const surfaceProps: any = {
     key: "fleet-surface",
+    pin: { left: 0, top: 0 },
     w: plotW,
     h: bodyH,
+    image: transparent?.id,
     fit: "fill",
     focusable: true,
     cursor: "grab",
@@ -890,8 +1228,7 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
     onPointerUp,
     onKeyDown,
   }
-  if (image !== undefined) surfaceProps.image = image
-  bodyChildren.push(ui.surface(surfaceProps))
+  bodyChildren.push(ui.surface(surfaceProps, undefined))
   for (let index = 1; index < timeline.segments.length; index++) {
     const segment = timeline.segments[index]
     if (segment.gap < 60_000) continue
@@ -933,45 +1270,43 @@ function buildTimeline(r: RenderCtx, d: FleetDerived, geo: TimelineGeometry): an
       ),
     )
   }
-  if (maxLeft > 0) {
-    const thumbW = Math.max(12, Math.round((plotW / Math.max(1, canvasW)) * plotW))
-    const thumbLeft = Math.max(
-      0,
-      Math.min(plotW - thumbW, Math.round((left / maxLeft) * (plotW - thumbW))),
-    )
-    bodyChildren.push(
-      ui.box(
-        {
+  if (maxLeft > 0 || maxTop > 0) {
+    const hasHorizontal = maxLeft > 0
+    const hasVertical = maxTop > 0
+    if (hasHorizontal) {
+      bodyChildren.push(
+        fleetScrollbar(r, cache, {
           key: "fleet-hscroll",
-          pin: { left: thumbLeft, top: Math.max(0, bodyH - 3) },
-          w: thumbW,
-          h: 3,
-          radius: 1.5,
-          fill: hex(r, r.palette.alpha(0.22)),
-        },
-        [],
-      ),
-    )
-  }
-  if (maxTop > 0) {
-    const thumbH = Math.max(12, Math.round((bodyH / Math.max(1, rowsH)) * bodyH))
-    const thumbTop = Math.max(
-      0,
-      Math.min(bodyH - thumbH, Math.round((top / maxTop) * (bodyH - thumbH))),
-    )
-    bodyChildren.push(
-      ui.box(
-        {
+          horizontal: true,
+          length: Math.max(1, plotW - (hasVertical ? FLEET_SCROLLBAR_PX : 0)),
+          viewport: plotW,
+          content: canvasW,
+          offset: left,
+          max: maxLeft,
+          pin: { left: 0, bottom: 0 },
+          transparent,
+          onOffset: (next) => applyViewport(next, top),
+          onScroll,
+        }),
+      )
+    }
+    if (hasVertical) {
+      bodyChildren.push(
+        fleetScrollbar(r, cache, {
           key: "fleet-vscroll",
-          pin: { left: Math.max(0, plotW - 3), top: thumbTop },
-          w: 3,
-          h: thumbH,
-          radius: 1.5,
-          fill: hex(r, r.palette.alpha(0.22)),
-        },
-        [],
-      ),
-    )
+          horizontal: false,
+          length: Math.max(1, bodyH - (hasHorizontal ? FLEET_SCROLLBAR_PX : 0)),
+          viewport: bodyH,
+          content: rowsH,
+          offset: top,
+          max: maxTop,
+          pin: { right: 0, top: 0 },
+          transparent,
+          onOffset: (next) => applyViewport(left, next),
+          onScroll,
+        }),
+      )
+    }
   }
   const bodyBox = ui.box({ key: "fleet-body", w: plotW, h: bodyH, clip: true }, bodyChildren)
 

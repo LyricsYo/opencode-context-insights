@@ -4,7 +4,6 @@ import {
   type FleetLayout,
   type FleetNode,
   type FleetTimeline,
-  type FleetTimelineLink,
 } from "../shared/fleet.ts"
 import {
   FLEET_ROW_H,
@@ -59,26 +58,13 @@ export function fleetTimelineTicks(
   return ticks
 }
 
-export function fleetTimelineLinkPath(
-  link: FleetTimelineLink,
-  timeline: Pick<FleetTimeline, "segments">,
-  canvasWidth: number,
-): string {
-  const x1 = fleetPositionOf(timeline, link.at) * canvasWidth
-  const x2 = fleetPositionOf(timeline, link.childStart) * canvasWidth
-  const y1 = link.from * FLEET_ROW_H + FLEET_ROW_H / 2
-  const y2 = link.to * FLEET_ROW_H + FLEET_ROW_H / 2
-  const mid = (y1 + y2) / 2
-  return `M ${x1} ${y1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${y2}`
-}
-
 export function fleetTimelineHasActiveNow(timeline: FleetTimeline): boolean {
   return timeline.rows.some((row) =>
     row.spans.some((span) => span.start <= timeline.now && span.end > timeline.now),
   )
 }
 
-export interface FleetTimelineSvgArgs {
+export interface FleetTimelineShapesArgs {
   readonly timeline: FleetTimeline
   readonly canvasWidth: number
   readonly left: number
@@ -89,65 +75,106 @@ export interface FleetTimelineSvgArgs {
   readonly selectedID: string | undefined
   readonly ticks: readonly { at: number; position: number }[]
   readonly inkHex: string
+  readonly paint: (color: string, opacity?: number) => any
 }
 
-/** SVG chart drawn by the timeline surface: grid, links, bars, gaps and row highlight. */
-export function buildFleetTimelineSvg(args: FleetTimelineSvgArgs): string {
-  const { timeline, canvasWidth, left, top, viewWidth, viewHeight, lit, selectedID, ticks, inkHex } = args
-  const rowsHeight = timeline.rows.length * FLEET_ROW_H || FLEET_ROW_H
+/** Vector draw commands for the visible timeline viewport, drawn synchronously by `ui.canvas`. */
+export function buildFleetTimelineShapes(args: FleetTimelineShapesArgs): any[] {
+  const { timeline, canvasWidth, left, top, viewWidth, viewHeight, lit, selectedID, ticks, inkHex, paint } =
+    args
   const related = (id: string): boolean => lit === undefined || lit.has(id)
-  const out: string[] = []
+  const out: any[] = []
+  const visibleX = (x1: number, x2: number): boolean =>
+    Math.max(x1, x2) >= left - 2 && Math.min(x1, x2) <= left + viewWidth + 2
+  const startRow = Math.max(0, Math.floor(top / FLEET_ROW_H))
+  const endRow = Math.min(timeline.rows.length - 1, Math.ceil((top + viewHeight) / FLEET_ROW_H) - 1)
 
   for (const tick of ticks) {
-    const x = tick.position * canvasWidth
-    out.push(
-      `<line x1="${x}" y1="0" x2="${x}" y2="${rowsHeight}" stroke="${inkHex}" stroke-opacity="0.14" stroke-width="1"/>`,
-    )
+    const x = tick.position * canvasWidth - left
+    if (x < -1 || x > viewWidth + 1) continue
+    out.push({
+      kind: "line",
+      from: [x, 0],
+      to: [x, viewHeight],
+      color: paint(inkHex, 0.14),
+      width: 1,
+    })
   }
 
   for (const link of timeline.links) {
     const child = timeline.rows[link.to]?.node
+    const y1 = link.from * FLEET_ROW_H + FLEET_ROW_H / 2
+    const y2 = link.to * FLEET_ROW_H + FLEET_ROW_H / 2
+    if (Math.max(y1, y2) < top || Math.min(y1, y2) > top + viewHeight) continue
+    const x1c = fleetPositionOf(timeline, link.at) * canvasWidth
+    const x2c = fleetPositionOf(timeline, link.childStart) * canvasWidth
+    if (!visibleX(x1c, x2c)) continue
+    const x1 = x1c - left
+    const x2 = x2c - left
+    const vy1 = y1 - top
+    const vy2 = y2 - top
+    const mid = (vy1 + vy2) / 2
     const color = fleetSvgColor(fleetHue(child))
-    const dash = child?.running === true ? ' stroke-dasharray="4 3"' : ""
     const opacity = related(link.parentID) && related(link.childID) ? 0.55 : 0.1
-    out.push(
-      `<path d="${fleetTimelineLinkPath(link, timeline, canvasWidth)}" fill="none" stroke="${color}" stroke-width="1.3"${dash} opacity="${opacity}"/>`,
-    )
+    out.push({
+      kind: "path",
+      d: `M ${x1} ${vy1} C ${x1} ${mid}, ${x2} ${mid}, ${x2} ${vy2}`,
+      stroke: paint(color, opacity),
+      strokeWidth: 1.3,
+      ...(child?.running === true ? { dash: [4, 3] } : {}),
+    })
   }
 
-  for (let index = 0; index < timeline.rows.length; index++) {
+  for (let index = startRow; index <= endRow; index++) {
     const row = timeline.rows[index]
-    const y = index * FLEET_ROW_H
+    const y = index * FLEET_ROW_H - top
     const hue = fleetSvgColor(fleetHue(row.node))
-    const parts: string[] = []
+    const opacity = related(row.node.id) ? 1 : 0.35
     if (selectedID === row.node.id) {
-      parts.push(
-        `<rect x="0" y="${y}" width="${canvasWidth}" height="${FLEET_ROW_H}" fill="${inkHex}" fill-opacity="0.08"/>`,
-      )
+      out.push({
+        kind: "rect",
+        rect: [0, y, viewWidth, FLEET_ROW_H],
+        fill: paint(inkHex, 0.08),
+      })
     }
     if (row.spans.length === 0) {
-      const x = fleetPositionOf(timeline, row.node.createdAt) * canvasWidth
-      parts.push(`<rect x="${x}" y="${y + 7}" width="2" height="10" rx="3" ry="3" fill="${hue}" opacity="0.5"/>`)
-    } else {
-      for (const part of row.spans) {
-        const x1 = fleetPositionOf(timeline, part.start) * canvasWidth
-        const x2 = fleetPositionOf(timeline, part.end) * canvasWidth
-        const width = Math.max(2, x2 - x1)
-        parts.push(`<rect x="${x1}" y="${y + 7}" width="${width}" height="10" rx="3" ry="3" fill="${hue}"/>`)
+      const x = fleetPositionOf(timeline, row.node.createdAt) * canvasWidth - left
+      if (x >= -2 && x <= viewWidth + 2) {
+        out.push({
+          kind: "rect",
+          rect: [x, y + 7, 2, 10],
+          radius: 3,
+          fill: paint(hue, opacity * 0.5),
+        })
       }
+      continue
     }
-    const opacity = related(row.node.id) ? 1 : 0.35
-    out.push(`<g opacity="${opacity}">${parts.join("")}</g>`)
+    for (const part of row.spans) {
+      const x1c = fleetPositionOf(timeline, part.start) * canvasWidth
+      const x2c = fleetPositionOf(timeline, part.end) * canvasWidth
+      if (x2c < left - 2 || x1c > left + viewWidth + 2) continue
+      out.push({
+        kind: "rect",
+        rect: [x1c - left, y + 7, Math.max(2, x2c - x1c), 10],
+        radius: 3,
+        fill: paint(hue, opacity),
+      })
+    }
   }
 
   for (const segment of timeline.segments.slice(1)) {
     if (segment.gap < 60_000) continue
-    const x = segment.from * canvasWidth
-    out.push(
-      `<line x1="${x}" y1="0" x2="${x}" y2="${rowsHeight}" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5 4" opacity="0.85"/>`,
-    )
+    const x = segment.from * canvasWidth - left
+    if (x < -2 || x > viewWidth + 2) continue
+    out.push({
+      kind: "line",
+      from: [x, 0],
+      to: [x, viewHeight],
+      color: paint("#f59e0b", 0.85),
+      width: 2,
+      dash: [5, 4],
+    })
   }
 
-  const transform = `translate(${-left} ${-top})`
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${viewWidth}" height="${viewHeight}" viewBox="0 0 ${viewWidth} ${viewHeight}"><g transform="${transform}">${out.join("")}</g></svg>`
+  return out
 }

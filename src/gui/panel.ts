@@ -217,7 +217,7 @@ export function renderPanel(env: any, view: any, props: any): any {
         }),
       )
     }
-    if (r.ds.analysisFailed === true) {
+    if (r.ds.analysisFailed === true && !(uiState.view === "overview" && r.ds.overview !== undefined)) {
       notices.push(
         ErrorNotice(r, {
           key: "panel-analysis-error",

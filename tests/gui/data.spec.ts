@@ -33,6 +33,7 @@ import {
   reloadChildren,
   requestAnalysis,
   requestHeader,
+  requestOverview,
   refreshSession,
   retryAnalysis,
   retryBrowser,
@@ -1656,6 +1657,307 @@ describe("failures, retries and live metadata", () => {
     assert.equal(fake.host.get("ses_att")?.messages[0].files[0].data, data)
   })
 
+  test("keeps a live session usable when analysis arrives a revision behind", async () => {
+    let revision = 1
+    let analyzeCalls = 0
+    const fake = fakeRuntime({
+      rpc: (method) => {
+        if (method !== "analyze") return undefined
+        analyzeCalls += 1
+        const payload = analysisPayload({ messages: [], revision, index: new Map() } as any, 1)
+        return { ...payload, revision }
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_live_analysis", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 2
+    memoryOf(ds.id).ui.view = "browser"
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(analyzeCalls, 1)
+    assert.equal(ds.analysis?.revision, 1)
+    assert.equal(ds.analysisFailed, false)
+    assert.equal(ds.revision, 2)
+    revision = 2
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(analyzeCalls, 2)
+    assert.equal(ds.analysis?.revision, 2)
+    assert.equal(ds.analysisFailed, false)
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(analyzeCalls, 2, "the current snapshot is cached")
+  })
+
+  test("applies incremental analyze patches without refetching all rows", async () => {
+    let revision = 1
+    const arraysFor = (rev: number) => {
+      const count = 3 + rev * 2
+      const make = (kind: string) =>
+        Array.from({ length: count }, (_, index) => ({
+          id: `${kind}-${index}`,
+          value: index,
+          tail: index >= count - 2 ? rev : 0,
+        }))
+      return {
+        messageIds: Array.from({ length: count }, (_, index) => `m-${index}`),
+        steps: make("steps"),
+        tokenSteps: make("tokenSteps"),
+        stepTiming: make("stepTiming"),
+      }
+    }
+    let arrays = arraysFor(revision)
+    const basePayload = (rev: number) => ({
+      ...analysisPayload({ messages: [], revision: rev, index: new Map() } as any, 1),
+      revision: rev,
+    })
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method !== "analyze") return undefined
+        if (input.part === "patch") {
+          const baseRev = Number(String(input.key).replace("key-", ""))
+          if (!Number.isFinite(baseRev)) return { chunked: true, stale: true, key: `key-${revision}`, revision }
+          const old = arraysFor(baseRev)
+          return {
+            ...basePayload(revision),
+            messageIds: [],
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            chunked: true,
+            patch: true,
+            key: `key-${revision}`,
+            ranges: {
+              messageIds: Math.max(0, old.messageIds.length - 2),
+              steps: Math.max(0, old.steps.length - 2),
+              tokenSteps: Math.max(0, old.tokenSteps.length - 2),
+              stepTiming: Math.max(0, old.stepTiming.length - 2),
+            },
+          }
+        }
+        if (input.part === "core") {
+          return {
+            ...basePayload(revision),
+            ...arrays,
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            chunked: true,
+            key: `key-${revision}`,
+          }
+        }
+        if (input.part === "steps" || input.part === "tokenSteps" || input.part === "stepTiming" || input.part === "messageIds") {
+          if (input.key !== `key-${revision}`) return { chunked: true, stale: true, key: `key-${revision}`, revision }
+          const source = (arrays as Record<string, readonly unknown[]>)[input.part]
+          const offset = typeof input.offset === "number" ? input.offset : 0
+          const rows = source.slice(offset, offset + 2)
+          return {
+            chunked: true,
+            key: input.key,
+            revision,
+            part: input.part,
+            offset,
+            rowCount: source.length,
+            rows,
+          }
+        }
+        return undefined
+      },
+    })
+    const ds = datasetOf(fake.state, "ses_patch", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    memoryOf(ds.id).ui.view = "overview"
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 1)
+    assert.equal(ds.analysis?.steps.length, 5)
+    assert.equal(ds.cache.analysisKey, "key-1")
+    const stepsRef = ds.analysis!.steps
+    const messageIdsRef = ds.analysis!.messageIds
+    const firstStep = stepsRef[0]
+
+    revision = 2
+    arrays = arraysFor(revision)
+    ds.revision = 2
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 2)
+    assert.equal(ds.cache.analysisKey, "key-2")
+    assert.notEqual(ds.analysis?.steps, stepsRef)
+    assert.notEqual(ds.analysis?.messageIds, messageIdsRef)
+    assert.equal(stepsRef.length, 5, "the previous snapshot stays intact until commit")
+    assert.equal(messageIdsRef.length, 5)
+    assert.equal(ds.analysis!.steps[0], firstStep, "untouched prefix rows keep their identity")
+    assert.deepEqual(ds.analysis?.steps, arrays.steps)
+    assert.deepEqual(ds.analysis?.tokenSteps, arrays.tokenSteps)
+    assert.deepEqual(ds.analysis?.stepTiming, arrays.stepTiming)
+    assert.deepEqual(ds.analysis?.messageIds, arrays.messageIds)
+    const analyzeCalls = fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze")
+    assert.equal(analyzeCalls.filter((call) => call.input.part === "core").length, 1, "the update never refetches the full core")
+    assert.equal(analyzeCalls.filter((call) => call.input.part === "patch").length, 1)
+    assert.equal(
+      analyzeCalls.filter((call) => call.input.part === "steps" && call.input.key === "key-2").length,
+      2,
+      "only the tail after the overlap is fetched in chunks",
+    )
+
+    // An invalid patch range falls back to the full chunked analysis.
+    revision = 3
+    arrays = arraysFor(revision)
+    ds.revision = 3
+    const baseRpc = fake.rt.services.Server.RpcAsync
+    fake.rt.services.Server.RpcAsync = async (id: string, method: string, input: any, options: any) => {
+      if (method === "analyze" && input.part === "patch") {
+        return { ok: true, status: 200, text: "", json: { output: { ...basePayload(3), chunked: true, patch: true, key: "key-3", ranges: { messageIds: 999, steps: 999, tokenSteps: 999, stepTiming: 999 } } } }
+      }
+      return baseRpc(id, method, input, options)
+    }
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 3)
+    assert.equal(ds.analysis?.steps.length, 9)
+    assert.deepEqual(ds.analysis?.steps, arrays.steps)
+    const allAnalyze = fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze")
+    assert.equal(allAnalyze.filter((call) => call.input.part === "core").length, 2, "invalid patches fall back to the full core")
+  })
+
+  test("accepts a complete analyze payload when a host ignores the patch request", async () => {
+    let revision = 1
+    const rows = { steps: [{ id: "s1" }], tokenSteps: [{ id: "t1" }], stepTiming: [{ id: "d1" }] }
+    const fake = fakeRuntime({
+      rpc: (method, input) => {
+        if (method !== "analyze") return undefined
+        const host = fake.host.get("ses_old_patch")!
+        if (input.part === "patch") return analysisPayload({ ...host, revision }, 1)
+        if (input.part === "core") {
+          return {
+            ...analysisPayload(host, 1),
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            chunked: true,
+            key: `key-${revision}`,
+          }
+        }
+        const source = (rows as Record<string, readonly unknown[]>)[input.part]
+        if (!Array.isArray(source)) return undefined
+        const offset = typeof input.offset === "number" ? input.offset : 0
+        return {
+          chunked: true,
+          key: input.key,
+          revision,
+          part: input.part,
+          offset,
+          rowCount: source.length,
+          rows: source.slice(offset, offset + 2),
+        }
+      },
+    })
+    fake.host.set("ses_old_patch", { messages: [{ id: "m1" }], revision: 1, index: new Map([["m1", 0]]) })
+    const ds = datasetOf(fake.state, "ses_old_patch", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 1)
+    assert.equal(ds.cache.analysisKey, "key-1")
+    assert.deepEqual(ds.analysis?.steps, rows.steps)
+
+    const host = fake.host.get("ses_old_patch")!
+    host.messages = [{ id: "m1" }, { id: "m2" }]
+    host.revision = 2
+    revision = 2
+    ds.revision = 2
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 2)
+    assert.deepEqual(ds.analysis?.messageIds, ["m1", "m2"])
+    assert.equal(ds.analysis?.steps.length, 0, "the old-host full payload replaces the previous analysis")
+    assert.equal(ds.cache.analysisKey, undefined)
+    const parts = fake.calls
+      .filter((call) => call.kind === "rpc" && call.method === "analyze")
+      .map((call) => call.input.part)
+    assert.equal(parts.filter((part) => part === "patch").length, 1)
+    assert.equal(parts.filter((part) => part === "core").length, 1, "no follow-up full core request after the patch payload")
+  })
+
+  test("retryAnalysis forces a fresh host analysis even when the cached stamp matches", async () => {
+    const fake = fakeRuntime()
+    fake.host.set("ses_retry_stamp", { messages: [], revision: 1, index: new Map() })
+    const ds = datasetOf(fake.state, "ses_retry_stamp", "local", "D:/repo")
+    ds.loaded = true
+    ds.revision = 1
+    memoryOf(ds.id).ui.view = "browser"
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(ds.analysis?.revision, 1)
+    const analyzes = () => fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze").length
+    assert.equal(analyzes(), 1)
+    requestAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(analyzes(), 1)
+    ds.analysisFailed = true
+    retryAnalysis(fake.rt, ds)
+    await tick()
+    assert.equal(analyzes(), 2)
+    assert.equal(ds.analysisFailed, false)
+  })
+
+  test("retries a transient Overview failure and accepts a payload behind the live revision", async () => {
+    let overviewAttempts = 0
+    let overviewRevision = 1
+    const fake = fakeRuntime({
+      fail: (method) => {
+        if (method !== "overview") return false
+        overviewAttempts += 1
+        return overviewAttempts === 1
+      },
+      rpc: (method) => {
+        if (method !== "overview") return undefined
+        const host = fake.host.get("ses_overview_live")!
+        const full = analysisPayload(host, 1)
+        return {
+          available: true,
+          count: 2,
+          revision: overviewRevision,
+          tailIds: ["u1", "a1"],
+          payload: {
+            ...full,
+            revision: overviewRevision,
+            messageIds: [],
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            events: [],
+            compactions: [],
+            tokenTurns: [],
+            turnTiming: [],
+            stepCount: 4,
+          },
+        }
+      },
+    })
+    fake.host.set("ses_overview_live", { messages: [], revision: 1, index: new Map() })
+    const ds = datasetOf(fake.state, "ses_overview_live", "local", "D:/repo")
+    ds.revision = 2
+    memoryOf(ds.id).ui.view = "overview"
+    requestOverview(fake.rt, ds)
+    await waitFor(() => ds.overview?.revision === 1 && ds.overviewPending !== true)
+    assert.equal(overviewAttempts, 2)
+    assert.equal(ds.loaded, true)
+    assert.equal(ds.cache.overviewUnavailable, false)
+    assert.equal(ds.analysisFailed, false)
+    assert.equal(fake.calls.filter((call) => call.kind === "rest" && call.path.includes("/message")).length, 0)
+    // Manual retry forces the fast path again even while overview data is already present.
+    overviewRevision = 2
+    ds.analysisFailed = true
+    retryAnalysis(fake.rt, ds)
+    await waitFor(() => ds.overview?.revision === 2 && ds.overviewPending !== true)
+    assert.equal(overviewAttempts, 3)
+    assert.equal(ds.analysisFailed, false)
+  })
+
   test("surfaces failures and retries analysis, headers, scans, browser data, briefs, output and fleet", async () => {
     const failures = new Set<string>()
     const fake = fakeRuntime({
@@ -1669,7 +1971,9 @@ describe("failures, retries and live metadata", () => {
     await tick()
     const ds = fake.state.datasets.get("ses_fail")!
     assert.equal(ds.loaded, true)
+    await waitFor(() => ds.analysisFailed === true)
     assert.equal(ds.analysisFailed, true)
+    assert.equal(fake.calls.filter((call) => call.kind === "rpc" && call.method === "analyze").length, 3)
     failures.delete("analyze")
     retryAnalysis(rt, ds)
     await tick()

@@ -45,9 +45,9 @@ describe("buildMilestones", () => {
       group.flags.map((flag) => [flag.kind, flag.count]),
       [
         ["error", 1],
-        ["compaction", 1],
         ["model", 1],
         ["skill", 2],
+        ["compaction", 1],
       ],
     )
     assert.deepEqual(group.flags.find((flag) => flag.kind === "skill")?.events?.map((event) => event.name), [
@@ -70,7 +70,7 @@ describe("buildMilestones", () => {
     const merged = mergeMilestoneGroups(left, right)
 
     assert.equal(merged.rowID, "a1")
-    assert.equal(merged.lead, "compaction")
+    assert.equal(merged.lead, "skill")
     assert.equal(merged.total, 2)
     assert.equal(merged.flags.find((flag) => flag.kind === "skill")?.events?.[0].name, "OpenCode")
   })

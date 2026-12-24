@@ -448,6 +448,14 @@ describe("analysis stats", () => {
     assert.deepEqual(tokenPage.rows, full.tokenSteps)
     const timingPage = (await store.analyze({ sessionID: "ses_chunk", part: "stepTiming", key: core.key })) as any
     assert.deepEqual(timingPage.rows, full.stepTiming)
+    // Unkeyed chunk requests still serve the current cache directly.
+    for (const part of ["messageIds", "steps", "tokenSteps", "stepTiming"] as const) {
+      const direct = (await store.analyze({ sessionID: "ses_chunk", part })) as any
+      assert.equal(direct.part, part)
+      assert.equal(direct.chunked, true)
+      assert.equal(direct.rowCount, full[part].length)
+      assert.deepEqual(direct.rows, full[part])
+    }
     // Unknown parts fall back to the full payload rather than losing fields.
     const unknown = (await store.analyze({ sessionID: "ses_chunk", part: "bogus" as any })) as any
     assert.equal(unknown.revision, full.revision)
@@ -482,7 +490,46 @@ describe("analysis stats", () => {
     assert.equal(unknownScan.chunked, undefined)
 
     store.ingest({ sessionID: "ses_chunk", mode: "upsert", messages: [userMessage("u2", "more")] })
-    const staleAnalyze = (await store.analyze({ sessionID: "ses_chunk", part: "steps", key: core.key })) as any
+    const pinnedAnalyze = (await store.analyze({ sessionID: "ses_chunk", part: "steps", key: core.key })) as any
+    assert.equal(pinnedAnalyze.stale, undefined)
+    assert.equal(pinnedAnalyze.key, core.key)
+    assert.equal(pinnedAnalyze.revision, full.revision)
+    assert.deepEqual(pinnedAnalyze.rows, full.steps)
+    const patchedLatest = (await store.analyze({ sessionID: "ses_chunk" })) as any
+    const patch = (await store.analyze({ sessionID: "ses_chunk", part: "patch", key: core.key })) as any
+    assert.equal(patch.patch, true)
+    assert.equal(patch.chunked, true)
+    assert.equal(patch.stale, undefined)
+    assert.equal(patch.revision, 2)
+    assert.notEqual(patch.key, core.key)
+    assert.deepEqual(patch.messageIds, [])
+    assert.deepEqual(patch.steps, [])
+    assert.deepEqual(patch.tokenSteps, [])
+    assert.deepEqual(patch.stepTiming, [])
+    for (const part of ["messageIds", "steps", "tokenSteps", "stepTiming"] as const) {
+      const from = patch.ranges[part]
+      const rows: unknown[] = []
+      let offset = from
+      for (;;) {
+        const page = (await store.analyze({ sessionID: "ses_chunk", part, key: patch.key, offset })) as any
+        assert.equal(page.stale, undefined)
+        rows.push(...page.rows)
+        offset += page.rows.length
+        if (page.rows.length === 0 || offset >= page.rowCount) break
+      }
+      assert.deepEqual(rows, patchedLatest[part].slice(from))
+    }
+    const noBasePatch = (await store.analyze({ sessionID: "ses_chunk", part: "patch" })) as any
+    assert.equal(noBasePatch.stale, true)
+    const changedInputPatch = (await store.analyze({
+      sessionID: "ses_chunk",
+      workspace: "D:/other",
+      part: "patch",
+      key: core.key,
+    })) as any
+    assert.equal(changedInputPatch.stale, true)
+    assert.notEqual(changedInputPatch.key, core.key)
+    const staleAnalyze = (await store.analyze({ sessionID: "ses_chunk", part: "steps", key: "missing" })) as any
     assert.equal(staleAnalyze.stale, true)
     assert.notEqual(staleAnalyze.key, core.key)
     assert.equal(staleAnalyze.revision, 2)
@@ -490,6 +537,74 @@ describe("analysis stats", () => {
     assert.equal(staleScan.stale, true)
     assert.notEqual(staleScan.key, scanCore.key)
     assert.equal(staleScan.revision, 2)
+
+    // Only the three newest snapshots stay available for in-flight chunk transfers.
+    store.ingest({ sessionID: "ses_chunk", mode: "upsert", messages: [userMessage("u3", "more")] })
+    await store.analyze({ sessionID: "ses_chunk", part: "core" })
+    store.ingest({ sessionID: "ses_chunk", mode: "upsert", messages: [userMessage("u4", "more")] })
+    const latestCore = (await store.analyze({ sessionID: "ses_chunk", part: "core" })) as any
+    const evictedAnalyze = (await store.analyze({ sessionID: "ses_chunk", part: "steps", key: core.key })) as any
+    assert.equal(evictedAnalyze.stale, true)
+    assert.equal(evictedAnalyze.key, latestCore.key)
+    assert.equal(evictedAnalyze.revision, 4)
+    const staleLatestScan = (await store.toolScan({ sessionID: "ses_chunk", part: "commands", key: scanCore.key })) as any
+    assert.equal(staleLatestScan.stale, true)
+    assert.equal(staleLatestScan.revision, 4)
+
+    // Resetting the transcript drops retained snapshots as well.
+    store.ingest({ sessionID: "ses_chunk", mode: "reset", messages: [] })
+    const resetAnalyze = (await store.analyze({ sessionID: "ses_chunk", part: "steps", key: core.key })) as any
+    assert.equal(resetAnalyze.stale, true)
+    assert.equal(resetAnalyze.revision, 5)
+
+    // A transcript update that shrinks an array falls back to a full analysis instead of a bad patch.
+    store.ingest({ sessionID: "ses_shrink", workspace: "D:/work", mode: "reset", messages: transcript() })
+    const shrinkCore = (await store.analyze({ sessionID: "ses_shrink", part: "core" })) as any
+    store.ingest({ sessionID: "ses_shrink", mode: "upsert", messages: [userMessage("a1", "replaced")] })
+    const shrunkPatch = (await store.analyze({ sessionID: "ses_shrink", part: "patch", key: shrinkCore.key })) as any
+    assert.equal(shrunkPatch.stale, true)
+    assert.equal(shrunkPatch.revision, 2)
+  })
+
+  test("starts analyze patches at the first changed message instead of the array tail", async () => {
+    const fake = makeDeps()
+    const store = createAnalysisStore(fake.deps)
+    const pair = (n: number) => [
+      userMessage(`u${n}`, `ask ${n}`, n),
+      assistantMessage(`a${n}`, [{ type: "text", text: `answer ${n}` }], {
+        time: { created: at(n) + 1, completed: at(n) + 20 },
+      }),
+    ]
+    const messages = [pair(1), pair(2), pair(3), pair(4), pair(5)].flat()
+    store.ingest({ sessionID: "ses_patch_mid", workspace: "D:/work", mode: "reset", messages })
+    const core = (await store.analyze({ sessionID: "ses_patch_mid", part: "core" })) as any
+    // Update the last existing assistant row and append another turn.
+    store.ingest({
+      sessionID: "ses_patch_mid",
+      mode: "upsert",
+      messages: [
+        assistantMessage("a5", [{ type: "text", text: "changed" }], {
+          time: { created: at(5) + 1, completed: at(5) + 60 },
+        }),
+        ...pair(6),
+      ],
+    })
+    const patched = (await store.analyze({ sessionID: "ses_patch_mid" })) as any
+    const patch = (await store.analyze({ sessionID: "ses_patch_mid", part: "patch", key: core.key })) as any
+    assert.equal(patch.patch, true)
+    // Message index 9 changed -> messageIds starts at 7; step row 4 changed -> rows start at 2.
+    assert.deepEqual(patch.ranges, { messageIds: 7, steps: 2, tokenSteps: 2, stepTiming: 2 })
+    for (const part of ["messageIds", "steps", "tokenSteps", "stepTiming"] as const) {
+      const rows: unknown[] = []
+      let offset = patch.ranges[part]
+      for (;;) {
+        const page = (await store.analyze({ sessionID: "ses_patch_mid", part, key: patch.key, offset })) as any
+        rows.push(...page.rows)
+        offset += page.rows.length
+        if (page.rows.length === 0 || offset >= page.rowCount) break
+      }
+      assert.deepEqual(rows, patched[part].slice(patch.ranges[part]))
+    }
   })
 
   test("splits a chunk before it grows past the response budget", async () => {

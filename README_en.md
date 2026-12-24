@@ -32,9 +32,9 @@ Or add it to the global `~/.config/opencode/opencode.json(c)`; OpenCode installs
 }
 ```
 
-Pin a version with `opencode-context-insights@0.5.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
+Pin a version with `opencode-context-insights@0.6.0`; install from Git with `opencode plugin add github:LyricsYo/opencode-context-insights`.
 
-Requires **OpenCode Desktop 2.6.4 or newer** (the Rune + Psychoscript GUI plugin stack); on OpenCode Web (OpenCode in a browser) and remote-server windows the GUI panel requires **OpenCode 2.6.6 or newer**, and the remote server itself must also run 2.6.6 or newer. Desktop reads the global config; an entry in a project config only affects windows for that project. The bundled GUI asks for the `server-write` (call this plugin's server RPC) and `embeds` (HTML preview fallback and isolated browser previews) capabilities; it asks for trust once per server on first load and again after a file update, and since 2.6.6 the plugin is isolated per server and can only reach the server it came from.
+Requires **OpenCode Desktop 2.6.4 or newer** (the Rune + Psychoscript GUI plugin stack); on OpenCode Web (OpenCode in a browser) and remote-server windows the GUI panel requires **OpenCode 2.6.6 or newer**, and the remote server itself must also run 2.6.6 or newer. Desktop reads the global config; an entry in a project config only affects windows for that project. The bundled GUI asks for the `server-write` (call this plugin's server RPC) and `embeds` (inline HTML embed previews and isolated browser previews) capabilities; it asks for trust once per server on first load and again after a file update, and since 2.6.6 the plugin is isolated per server and can only reach the server it came from.
 
 ### From source
 
@@ -148,7 +148,7 @@ One stacked bar per step or turn, split into TTFT / reasoning / reply / tool arg
 
 ### Context events
 
-Compactions, skill loads, system injections, model / agent switches, failures and interruptions, filterable by type. 50 rows render at a time and scrolling loads more; each row shows type, T/S position, ±tokens and time. Clicking an injection / skill / compaction row jumps to the matching place in the browser.
+Compactions, skill loads, system injections, model / agent switches, questions, subagents, failures and interruptions, filterable by type. Rows are virtualized with a draggable scrollbar; each row shows type, T/S position, ±tokens and time. Clicking an injection / skill / compaction row jumps to the matching place in the browser.
 
 [![Context events list](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)
 
@@ -164,8 +164,8 @@ Read / write / search counts and `+added / −removed` lines per file, merging r
 
 - Filter **All / Read / Written / Searched / Images**, search by path, and sort by count / lines / latest / path / name.
 - Clicking the file name previews previewable types in Desktop (pointer cursor and hover highlight); clicking a directory or empty row space still expands / collapses. Files that no longer exist are struck through and can't be previewed.
-- Local workspace HTML opens in Desktop's isolated browser preview (relative styles, scripts and images load normally). Markdown, images / SVG and other previewable text / code render in the Context panel's preview layer (native Markdown, the image viewer with zoom on click, and the Desktop Files code viewer via `codeView`). On web/remote builds Markdown and images fall back to the server's `/api/fs/read/...` route when local workspace reads are unavailable. Files outside the project folder also open in the preview layer through the native Files viewer.
-- On desktop the preview overlays Context while keeping the Context panel mounted, so closing it with the back button or Escape restores the same tab, scroll position, selected step and filters. Switching between the Overview / Details / Fleet tabs also keeps each tab's previous scroll position, including nested scroll lists. In narrow windows the preview opens as a sidebar view while the cached Context view stays mounted. When browser preview is unavailable, the preview offers retry and **Open source / Open in default app** fallbacks; the inline HTML fallback does not load relative assets. Known limit: natively rendered Markdown does not show workspace-local inline images, though relative links still resolve from the document's folder.
+- Local workspace HTML opens in Desktop's isolated browser preview first (relative styles, scripts and images load normally); when that is unavailable, the preview layer renders an inline HTML embed instead (scripts still run isolated, but relative assets do not load). On web/remote builds without isolated browser or embed services, the Context preview layer uses OpenCode's native Files static HTML preview instead (no script execution, no external styles or assets, and JS-generated content does not appear). Markdown, images / SVG and other previewable text / code render in the Context panel's preview layer (native Markdown, the image viewer with zoom on click, and the Desktop Files code viewer via `codeView`). On web/remote builds Markdown and images fall back to the server's `/api/fs/read/...` route when local workspace reads are unavailable. Files outside the project folder also open in the preview layer through the native Files viewer.
+- On desktop the preview overlays Context while keeping the Context panel mounted, so closing it with the back button or Escape restores the same tab, scroll position, selected step and filters. Switching between the Overview / Details / Fleet tabs also keeps each tab's previous scroll position, including nested scroll lists. In narrow windows the preview opens as a sidebar view while the cached Context view stays mounted. Failed previews offer Retry; workspace files also offer **Open source / Open in default app** in the header. Known limit: natively rendered Markdown does not show workspace-local inline images, though relative links still resolve from the document's folder.
 - Expanding a file shows each operation's tool, match / line counts, additions and deletions, time and `Tturn Sstep`; nested shell / read / write / edit / grep calls inside Code Mode also count.
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -218,7 +218,7 @@ Reads `subagent` / `task` tool calls from the parent session: matches the `sessi
 ```bash
 corepack enable
 pnpm install
-pnpm check      # typecheck + tests + coverage (42 gated files at 100%)
+pnpm check      # typecheck + tests + coverage (44 gated files at 100%)
 pnpm build      # emits dist/index.js, dist/rpc.js, gui/init.js and gui/locales/
 ```
 
