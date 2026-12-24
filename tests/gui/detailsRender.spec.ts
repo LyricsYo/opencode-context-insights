@@ -1233,6 +1233,8 @@ describe("details render", () => {
     }
     const tree = renderFleetTree(r, d, "v1")
     assert.equal(tree.props.key, "fleet-stage")
+    assert.equal(findByKey(tree, "fleet-tree-hscroll"), undefined)
+    assert.equal(findByKey(tree, "fleet-tree-vscroll"), undefined)
     const card = findByKey(tree, "card:root")
     assert.ok(card !== undefined)
     assert.equal(card.type, "col", "card children stack vertically like the old flex-direction: column card")
@@ -1256,6 +1258,292 @@ describe("details render", () => {
     const badge = findByText(card, env.T("fleet.self"))
     assert.ok(badge !== undefined)
     assert.equal(badge.props.lineHeight, 13.05)
+  })
+
+  test("fleet tree draws draggable scrollbars only when the layout overflows", async () => {
+    const { buildPalette } = await import("../../src/gui/palette.ts")
+    const { layoutFleet } = await import("../../src/shared/fleet.ts")
+    const { renderFleetTree } = await import("../../src/gui/fleetView.ts")
+    const { fleetCacheOf } = await import("../../src/gui/fleetDerive.ts")
+    const palette = buildPalette("dark", true, (token) => (token === "text-base" ? "#cfd2d6ff" : "#888888"))
+    const fleetNode = (id: string, title: string, parentID?: string, depth = 0): any => ({
+      id,
+      title,
+      ...(parentID === undefined ? {} : { parentID }),
+      agent: "build",
+      model: "m",
+      prompt: 10,
+      output: 5,
+      cost: 0.12,
+      createdAt: 1,
+      updatedAt: 2,
+      running: false,
+      completed: true,
+      directory: "",
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      depth,
+      family: -1,
+      isCurrent: id === "root",
+    })
+    const root = fleetNode("root", "Root")
+    const children = Array.from({ length: 12 }, (_, index) => fleetNode(`child${index}`, `Child ${index}`, "root", 1))
+    const forest: any = {
+      nodes: [root, ...children],
+      edges: children.map((child) => ({ from: "root", to: child.id })),
+      rootID: "root",
+      solo: false,
+    }
+    const layout = layoutFleet(forest, 420)
+    assert.ok(layout.width > 300 && layout.height > 420)
+    const d: any = {
+      forest,
+      layout,
+      byID: new Map([root, ...children].map((node) => [node.id, node])),
+      heads: new Map(),
+      activeOf: new Map([["root", 3_720_000]]),
+      limitOf: () => undefined,
+      stageWidth: 300,
+      inspected: root,
+    }
+    let fires = 0
+    const env: any = {
+      services: {},
+      state: { revoked: true },
+      T: makeTranslate("en"),
+      fire: () => {
+        fires += 1
+      },
+      setUiField: (ui: any, key: string, value: any) => {
+        ui[key] = value
+      },
+    }
+    const view = { Memo: (_key: string, _version: string, build: () => any) => build(), Handler: (fn: any) => fn }
+    const r: any = {
+      env,
+      view,
+      sessionId: "ses_tree_scroll",
+      serverId: "local",
+      directory: "D:/repo",
+      ui: {},
+      palette,
+      width: 354,
+      height: 700,
+      dark: true,
+      reducedMotion: false,
+      ds: { cache: {} },
+    }
+    const cache = fleetCacheOf(env, "ses_tree_scroll")
+    const first = renderFleetTree(r, d, "v1")
+    assert.equal(cache.treeLeft, 0)
+    assert.equal(cache.treeTop, 0)
+    const horizontal = findByKey(first, "fleet-tree-hscroll-hit")
+    const vertical = findByKey(first, "fleet-tree-vscroll-hit")
+    assert.ok(horizontal !== undefined && vertical !== undefined)
+    const overlay = findByKey(first, "fleet-tree-surface")
+    assert.ok(overlay !== undefined)
+    overlay.props.onPointerDown({ x: 50, y: 200, button: "left", buttons: 1 })
+    overlay.props.onPointerUp({ x: 50, y: 200 })
+    assert.equal(r.ui.fleetPinned, "child0", "the wheel overlay forwards card clicks")
+    r.ui.fleetPinned = undefined
+    overlay.props.onPointerMove({ x: 50, y: 200, buttons: 0 })
+    assert.equal(r.ui.fleetHover, "child0", "the wheel overlay forwards card hover")
+    overlay.props.onPointerMove({ x: 1, y: 1, buttons: 0 })
+    assert.equal(r.ui.fleetHover, undefined)
+
+    horizontal.props.onPointerDown({ nx: 1 })
+    assert.ok(cache.treeLeft !== undefined && cache.treeLeft > 0)
+    assert.ok(fires > 0)
+    const scrolled = renderFleetTree(r, d, "v1")
+    assert.ok(findByKey(scrolled, "fleet-tree-hscroll").props.pin.left > 0)
+    findByKey(scrolled, "fleet-tree-hscroll-hit").props.onPointerMove({ nx: 0, buttons: 1 })
+    assert.equal(cache.treeLeft, 0)
+    const released = renderFleetTree(r, d, "v1")
+    findByKey(released, "fleet-tree-hscroll-hit").props.onPointerUp()
+    const afterRelease = fires
+    findByKey(released, "fleet-tree-hscroll-hit").props.onPointerMove({ nx: 1, buttons: 1 })
+    assert.equal(fires, afterRelease, "moving without an active drag is ignored")
+
+    findByKey(scrolled, "fleet-tree-vscroll-hit").props.onPointerDown({ ny: 1 })
+    const maxTop = layout.height - 420
+    assert.equal(cache.treeTop, maxTop)
+    const verticalScrolled = renderFleetTree(r, d, "v1")
+    assert.ok(findByKey(verticalScrolled, "fleet-tree-vscroll").props.pin.top > 0)
+    assert.equal(findByKey(verticalScrolled, "fleet-canvas").props.pin.top, -maxTop)
+
+    // Mouse wheel over the tree scrolls its vertical viewport; negative dy moves toward later rows.
+    cache.treeTop = 0
+    const wheelBase = renderFleetTree(r, d, "v1")
+    const firesBeforeWheel = fires
+    findByKey(wheelBase, "fleet-tree-surface").props.onScroll({ dy: -100 })
+    assert.equal(cache.treeTop, 100)
+    assert.ok(fires > firesBeforeWheel)
+    findByKey(renderFleetTree(r, d, "v1"), "fleet-tree-surface").props.onScroll({ dy: 40 })
+    assert.equal(cache.treeTop, 60)
+  })
+
+  test("fleet timeline scrollbars drag both adaptive and overview viewports", async () => {
+    const { buildPalette } = await import("../../src/gui/palette.ts")
+    const { renderFleetTimeline } = await import("../../src/gui/fleetView.ts")
+    const palette = buildPalette("dark", true, (token) => (token === "text-base" ? "#cfd2d6ff" : "#888888"))
+    const timelineNode = (index: number): any => ({
+      id: `n${index}`,
+      title: `Node ${index}`,
+      agent: "build",
+      model: "m",
+      prompt: 10,
+      output: 5,
+      cost: 0.1,
+      createdAt: 1,
+      updatedAt: 2,
+      running: false,
+      completed: true,
+      directory: "",
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      depth: 0,
+      family: -1,
+      isCurrent: index === 0,
+    })
+    const rows = Array.from({ length: 20 }, (_, index) => ({
+      node: timelineNode(index),
+      spans: [{ start: 1, end: 2 }],
+      start: 1,
+      end: 2,
+    }))
+    const timeline: any = {
+      rows,
+      start: 1,
+      end: 2_000_001,
+      now: 2_000_001,
+      ticks: [],
+      buckets: Array.from({ length: 20 }, () => 1),
+      peak: 2,
+      links: [],
+      segments: [{ start: 1, end: 2_000_001, from: 0, to: 1, gap: 0 }],
+      active: 2_000_000,
+      activeSum: 2_000_000,
+    }
+    const d: any = { timeline, chain: undefined, inspected: undefined }
+    let fires = 0
+    let commits = 0
+    let svgCalls = 0
+    const memory: any = { ui: {} }
+    const env: any = {
+      services: {
+        Images: {
+          FromSvg: () => {
+            svgCalls += 1
+            return "img"
+          },
+          State: () => ({ status: "loading" }),
+          Release: () => {},
+        },
+      },
+      state: { revoked: true },
+      T: makeTranslate("en"),
+      memory: () => memory,
+      fire: () => {
+        fires += 1
+      },
+      commitUi: () => {
+        commits += 1
+      },
+    }
+    const r: any = {
+      env,
+      view: { Memo: (_key: string, _version: string, build: () => any) => build(), Handler: (fn: any) => fn },
+      sessionId: "ses_timeline_scroll",
+      serverId: "local",
+      directory: "D:/repo",
+      ui: memory.ui,
+      palette,
+      width: 400,
+      height: 700,
+      dark: true,
+      reducedMotion: false,
+      ds: { cache: {} },
+    }
+    const first = renderFleetTimeline(r, d, "v1")
+    const firstCanvas = findByKey(first, "fleet-timeline-canvas")
+    assert.equal(firstCanvas.type, "canvas")
+    assert.ok(Array.isArray(firstCanvas.props.shapes) && firstCanvas.props.shapes.length > 0)
+    assert.ok(firstCanvas.props.shapes.some((op: any) => op.kind === "rect"))
+    assert.equal(findByKey(first, "fleet-surface").type, "surface")
+    const horizontal = findByKey(first, "fleet-hscroll-hit")
+    const vertical = findByKey(first, "fleet-vscroll-hit")
+    assert.ok(horizontal !== undefined && vertical !== undefined)
+    const svgCallsBeforePan = svgCalls
+
+    horizontal.props.onPointerDown({ nx: 1 })
+    assert.ok(memory.fleetLeft > 0)
+    assert.ok(fires > 0)
+    const scrolled = renderFleetTimeline(r, d, "v1")
+    assert.ok(findByKey(scrolled, "fleet-hscroll").props.pin.left > 0)
+    assert.notDeepEqual(findByKey(scrolled, "fleet-timeline-canvas").props.shapes, firstCanvas.props.shapes)
+    assert.equal(svgCalls, svgCallsBeforePan, "timeline panning never decodes another SVG image")
+    findByKey(scrolled, "fleet-vscroll-hit").props.onPointerDown({ ny: 1 })
+    assert.ok(memory.fleetTop > 0)
+    const afterScroll = fires
+    findByKey(scrolled, "fleet-vscroll-hit").props.onPointerMove({ ny: 0, buttons: 0 })
+    assert.equal(fires, afterScroll, "moves without the primary button are ignored")
+    findByKey(scrolled, "fleet-vscroll-hit").props.onPointerUp()
+    findByKey(scrolled, "fleet-vscroll-hit").props.onPointerMove({ ny: 0, buttons: 1 })
+    assert.equal(fires, afterScroll, "moves after pointer up are ignored")
+
+    // Adaptive wheel direction: negative dy scrolls toward later rows.
+    memory.fleetLeft = 0
+    memory.fleetTop = 0
+    const wheelBase = renderFleetTimeline(r, d, "v1")
+    const firesBeforeWheel = fires
+    findByKey(wheelBase, "fleet-surface").props.onScroll({
+      dy: -100,
+      dx: 0,
+      x: 20,
+      y: 20,
+      shift: false,
+      ctrl: false,
+      meta: false,
+    })
+    assert.equal(memory.fleetTop, 100)
+    assert.ok(fires > firesBeforeWheel)
+    findByKey(renderFleetTimeline(r, d, "v1"), "fleet-surface").props.onScroll({
+      dy: 40,
+      dx: 0,
+      x: 20,
+      y: 20,
+      shift: false,
+      ctrl: false,
+      meta: false,
+    })
+    assert.equal(memory.fleetTop, 60)
+
+    // Dragging updates the viewport and redraws vector shapes synchronously, without image handles.
+    memory.fleetLeft = 0
+    memory.fleetTop = 0
+    const dragBase = renderFleetTimeline(r, d, "v1")
+    const dragSurface = findByKey(dragBase, "fleet-surface")
+    const dragShapes = findByKey(dragBase, "fleet-timeline-canvas").props.shapes
+    dragSurface.props.onPointerDown({ x: 100, y: 50, button: "left", buttons: 1 })
+    dragSurface.props.onPointerMove({ x: 80, y: 50, buttons: 1 })
+    assert.equal(memory.fleetLeft, 20)
+    const dragged = renderFleetTimeline(r, d, "v1")
+    assert.notDeepEqual(findByKey(dragged, "fleet-timeline-canvas").props.shapes, dragShapes)
+    assert.equal(svgCalls, svgCallsBeforePan)
+
+    // Overview zoom shows only the horizontal scrollbar and updates the pan state.
+    memory.ui.fleetTimelineFit = "overview"
+    renderFleetTimeline(r, d, "v1")
+    memory.ui.fleetZoom = 2
+    const zoomed = renderFleetTimeline(r, d, "v1")
+    assert.equal(findByKey(zoomed, "fleet-vscroll-hit"), undefined)
+    const overviewHorizontal = findByKey(zoomed, "fleet-hscroll-hit")
+    assert.ok(overviewHorizontal !== undefined)
+    overviewHorizontal.props.onPointerDown({ nx: 1 })
+    assert.ok(memory.ui.fleetPanX > 0)
+    assert.ok(commits > 0)
   })
 
   test("keeps Details models cached across live-event revision bumps", async () => {

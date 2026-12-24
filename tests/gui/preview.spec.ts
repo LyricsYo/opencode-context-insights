@@ -58,7 +58,7 @@ function findByType(node: any, type: string): any {
   return undefined
 }
 
-function makeEnv(overrides: { images?: any; workspace?: any; requestAsync?: any } = {}): any {
+function makeEnv(overrides: { images?: any; workspace?: any; requestAsync?: any; embeds?: any } = {}): any {
   const requestCalls: any[] = []
   const palette = {
     key: "test-palette",
@@ -80,6 +80,7 @@ function makeEnv(overrides: { images?: any; workspace?: any; requestAsync?: any 
       I18n: { Locale: () => ({ id: "en" }), T: (key: string) => key },
       Images: { Release: () => {}, State: () => ({ status: "loaded", width: 10, height: 10 }), ...(overrides.images ?? {}) },
       Workspace: overrides.workspace ?? {},
+      Embeds: overrides.embeds,
       Server: {
         RequestAsync: async (...args: any[]) => {
           requestCalls.push(args)
@@ -210,6 +211,103 @@ describe("file preview fallbacks", () => {
     assert.deepEqual(env.requestCalls, [])
     const tree = renderPreviewPanel(env, makeView(), props)
     assert.equal(findByType(tree, "markdown")?.props.source, "# Local readme")
+    disposePreviews(env)
+  })
+
+  test("rebuilds live HTML embeds on every render so clicks do not hide the embed surface", async () => {
+    const { renderPreviewPanel, disposePreviews } = await import("../../src/gui/preview.ts")
+    const { previewInstanceOf } = await import("../../src/gui/panelSupport.ts")
+    const env = makeEnv({
+      workspace: { ReadFileAsync: async () => ({ text: "<!doctype html><p>hi</p>", error: null }) },
+      embeds: {
+        CreateAsync: async () => "emb1",
+        State: () => ({ status: "ready", url: "", title: "t", loading: false, canGoBack: false, canGoForward: false }),
+        Close: () => {},
+      },
+    })
+    const props = {
+      sessionId: "ses_preview_html",
+      directory: "D:/repo",
+      instance: previewInstanceOf("docs/view.html")!,
+      width: 400,
+      height: 300,
+      placement: "tab",
+    }
+    const { ui } = await import("../../src/gui/host.ts")
+    const node = (type: string, props: any, children?: any) => ({ type, props: props ?? {}, children: children ?? [] })
+    let embedCalls = 0
+    ;(ui as any).embed = (props: any) => {
+      embedCalls += 1
+      return node("embed", props, [])
+    }
+    try {
+      const cache = new Map<string, { version: any; tree: any }>()
+      const view: any = {
+        dark: false,
+        reducedMotion: false,
+        Handler: (fn: any) => fn,
+        Memo: (key: string, version: any, build: () => any) => {
+          const hit = cache.get(key)
+          if (hit !== undefined && hit.version === version) return hit.tree
+          const tree = build()
+          cache.set(key, { version, tree })
+          return tree
+        },
+      }
+      renderPreviewPanel(env, view, props)
+      await tick()
+      const embedded = renderPreviewPanel(env, view, props)
+      assert.equal(findByType(embedded, "embed")?.props.embed, "emb1")
+      assert.equal(embedCalls, 1)
+      renderPreviewPanel(env, view, props)
+      assert.equal(embedCalls, 2, "live embed subtree must rebuild instead of hitting the memo")
+      disposePreviews(env)
+    } finally {
+      delete (ui as any).embed
+    }
+  })
+
+  test("uses OpenCode's native Files HTML preview when embeds are unavailable on web/remote", async () => {
+    const { previewFileWith, renderPreviewPanel, disposePreviews } = await import("../../src/gui/preview.ts")
+    const { previewInstanceOf } = await import("../../src/gui/panelSupport.ts")
+    const opened: any[] = []
+    const documents: string[] = []
+    let reads = 0
+    const doc = { Version: () => "1", Missing: () => false, Binary: () => false, Close: () => {} }
+    const env = makeEnv({
+      embeds: { Available: () => false, CreateAsync: async () => "emb1" },
+      workspace: {
+        Relative: () => "docs/view.html",
+        ReadFileAsync: async () => {
+          reads += 1
+          return { text: "<h1>Hello</h1>", error: null }
+        },
+        OpenDocument: (path: string) => {
+          documents.push(path)
+          return doc
+        },
+        OpenFile: (...args: any[]) => {
+          opened.push(args)
+        },
+      },
+    })
+    env.services.Layout = { Narrow: () => false, PanelState: () => "visible", OpenPanel: () => {} }
+    const props = {
+      sessionId: "ses_preview_html_web",
+      directory: "D:/repo",
+      instance: previewInstanceOf("docs/view.html")!,
+      width: 400,
+      height: 300,
+      placement: "tab",
+    }
+    assert.equal(previewFileWith(env, "docs/view.html", props.sessionId, props.directory), true)
+    assert.deepEqual(opened, [], "web HTML preview stays in the plugin preview layer")
+    const tree = renderPreviewPanel(env, makeView(), props)
+    assert.equal(findByType(tree, "embed"), undefined)
+    assert.equal(findByType(tree, "markdown"), undefined)
+    assert.equal(findByType(tree, "codeView")?.props.doc, doc)
+    assert.deepEqual(documents, ["docs/view.html"])
+    assert.equal(reads, 0)
     disposePreviews(env)
   })
 })

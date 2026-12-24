@@ -32,9 +32,9 @@ opencode plugin add opencode-context-insights
 }
 ```
 
-需要固定版本时写成 `opencode-context-insights@0.5.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
+需要固定版本时写成 `opencode-context-insights@0.6.0`；Git 安装可用 `opencode plugin add github:LyricsYo/opencode-context-insights`。
 
-要求 **OpenCode Desktop 2.6.4 或更新版本**（Rune + Psychoscript GUI 插件体系）；Web 版（浏览器里的 OpenCode）和远程服务器窗口从 **OpenCode 2.6.6** 起也会加载 GUI 面板，远程服务器本身同样需要 2.6.6 或更新版本。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效。包内 GUI 声明了 `server-write`（调用本插件的服务端 RPC）和 `embeds`（HTML 预览兜底、调用浏览器隔离预览）能力，首次加载或文件更新后会按服务器请求一次信任授权；2.6.6 起插件按来源服务器隔离，只能访问其来源服务器。
+要求 **OpenCode Desktop 2.6.4 或更新版本**（Rune + Psychoscript GUI 插件体系）；Web 版（浏览器里的 OpenCode）和远程服务器窗口从 **OpenCode 2.6.6** 起也会加载 GUI 面板，远程服务器本身同样需要 2.6.6 或更新版本。Desktop 读取的是全局配置，写在项目配置里只对该项目的窗口生效。包内 GUI 声明了 `server-write`（调用本插件的服务端 RPC）和 `embeds`（内联 HTML 嵌入预览、调用浏览器隔离预览）能力，首次加载或文件更新后会按服务器请求一次信任授权；2.6.6 起插件按来源服务器隔离，只能访问其来源服务器。
 
 ### 从源码安装
 
@@ -148,7 +148,7 @@ pnpm build
 
 ### 上下文事件
 
-压缩、技能加载、系统注入、模型 / Agent 切换、失败或中断，可按类型筛选。列表虚拟化渲染并带可拖动滚动条；每行显示类型、T/S 位置、±Token 和时间，点注入 / 技能 / 压缩行跳到浏览器对应位置。
+压缩、技能加载、系统注入、模型 / Agent 切换、提问、子 Agent、失败或中断，可按类型筛选。列表虚拟化渲染并带可拖动滚动条；每行显示类型、T/S 位置、±Token 和时间，点注入 / 技能 / 压缩行跳到浏览器对应位置。
 
 [![Context Events 列表](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/events.png)
 
@@ -164,8 +164,8 @@ pnpm build
 
 - 筛选 **全部 / 读取 / 写入 / 搜索 / 图片**，按路径搜索；排序可按次数 / 行数 / 最近 / 路径 / 名称。
 - 可预览的文件类型点击文件名即可在 Desktop 预览（手型光标与悬停高亮），目录或行内空白处仍是展开 / 收起；已不存在的文件打删除线并禁用预览。
-- 本地工作区的 HTML 用 Desktop 隔离浏览器预览打开（相对样式、脚本和图片正常加载）；Markdown、图片 / SVG 以及其他可预览文本 / 代码在 Context 面板的预览层中渲染（原生 Markdown、点击进入应用图片查看器缩放、用 `codeView` 复用 Desktop Files 源码查看器）。Web / 远程版本中 Markdown 与图片在本地工作区读取不可用时会回退到当前服务器的 `/api/fs/read/...` 读取。工作区外（非当前项目目录）的文件也通过原生 Files 查看器在预览层打开。
-- 桌面端预览以覆盖层盖在 Context 上并保持 Context 面板挂载，用返回按钮或 Esc 关闭预览后，页签、滚动位置、选中步骤和筛选条件都会原样保留；总览 / 详情 / 编队页签切换时也会保留各页签上次的滚动位置（包括内部滚动列表）。窄窗口预览作为侧栏视图打开，缓存的 Context 视图保持挂载。浏览器预览不可用时，预览提供重试及「打开源码 / 用默认应用打开」兜底；HTML 内联兜底不会加载相对资源。已知限制：Markdown 原生渲染不显示工作区内的内联图片，但相对链接仍按当前文档所在目录解析。
+- 本地工作区的 HTML 优先用 Desktop 隔离浏览器预览打开（相对样式、脚本和图片正常加载）；不可用时在预览层用内联 HTML 嵌入渲染（同样隔离执行脚本，但不加载相对资源）。Web / 远程版本没有隔离浏览器和嵌入服务时，改为在 Context 预览层中调用 OpenCode 原生 Files 的静态 HTML 预览（不执行脚本、不加载外部样式/资源，JS 动态生成的内容不会出现）。Markdown、图片 / SVG 以及其他可预览文本 / 代码在 Context 面板的预览层中渲染（原生 Markdown、点击进入应用图片查看器缩放、用 `codeView` 复用 Desktop Files 源码查看器）。Web / 远程版本中 Markdown 与图片在本地工作区读取不可用时会回退到当前服务器的 `/api/fs/read/...` 读取。工作区外（非当前项目目录）的文件也通过原生 Files 查看器在预览层打开。
+- 桌面端预览以覆盖层盖在 Context 上并保持 Context 面板挂载，用返回按钮或 Esc 关闭预览后，页签、滚动位置、选中步骤和筛选条件都会原样保留；总览 / 详情 / 编队页签切换时也会保留各页签上次的滚动位置（包括内部滚动列表）。窄窗口预览作为侧栏视图打开，缓存的 Context 视图保持挂载。预览加载失败时提供重试；工作区内的文件可在页头选择「打开源码 / 用默认应用打开」。已知限制：Markdown 原生渲染不显示工作区内的内联图片，但相对链接仍按当前文档所在目录解析。
 - 展开文件可看每次操作的工具、匹配数 / 行数 / 增删、时间与 `T轮 S步`；Code Mode 里嵌套的 shell / read / write / edit / grep 也会计入。
 
 [![File activity](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)](https://raw.githubusercontent.com/LyricsYo/opencode-context-insights/main/docs/file-activity.png)
@@ -218,7 +218,7 @@ pnpm build
 ```bash
 corepack enable
 pnpm install
-pnpm check      # 类型检查 + 单测 + 覆盖率（42 个受控文件 100%）
+pnpm check      # 类型检查 + 单测 + 覆盖率（44 个受控文件 100%）
 pnpm build      # 生成 dist/index.js、dist/rpc.js、gui/init.js 和 gui/locales/
 ```
 

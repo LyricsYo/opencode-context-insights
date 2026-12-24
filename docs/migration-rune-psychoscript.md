@@ -107,7 +107,7 @@ opencode-context-insights/
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-context-insights"
 name = "Context Insights"
-version = "0.5.0" # 与 package.json 同步（由 build-gui 校验）
+version = "0.6.0" # 与 package.json 同步（由 build-gui 校验）
 contract = "1.22"
 description = "Context composition, window usage, evolution, compaction and the sub-agent fleet"
 entry = "init.js"

@@ -190,6 +190,16 @@ function loadImage(env: Env, entry: PreviewEntry): void {
   }
 }
 
+function htmlEmbedAvailable(rt: Runtime): boolean {
+  try {
+    const Embeds = rt.services.Embeds
+    if (typeof Embeds?.CreateAsync !== "function") return false
+    return typeof Embeds.Available !== "function" || Embeds.Available() !== false
+  } catch {
+    return false
+  }
+}
+
 async function createHtmlEmbed(env: Env, entry: PreviewEntry, token: number, html: string): Promise<void> {
   const Embeds = env.services.Embeds
   try {
@@ -356,6 +366,7 @@ function ensureEntry(env: Env, sessionId: string, directory: string, instance: s
     return entry
   }
   pruneSessionEntries(env, sessionId, instance)
+  const previewKind = previewKindFor(relative)
   entry = {
     id,
     sessionId,
@@ -364,8 +375,8 @@ function ensureEntry(env: Env, sessionId: string, directory: string, instance: s
     outside,
     directory,
     relative,
-    // The native Files viewer handles every file type (including images/markdown/HTML) for outside paths.
-    kind: outside ? "code" : previewKindFor(relative),
+    // The native Files viewer renders HTML inertly when the embed service is absent (web/remote).
+    kind: outside ? "code" : previewKind === "html" && !htmlEmbedAvailable(env) ? "code" : previewKind,
     title: splitFilePath(relative).base,
     revision: 0,
     token: 0,
@@ -654,7 +665,7 @@ function renderPreview(
     docState.binary ? 1 : 0,
   ].join("|")
   const key = inline ? "preview-inline" : `${PREVIEW_INSTANCE_KEY}:${instance ?? "none"}`
-  return view.Memo(key, version, () => {
+  const build = () => {
     const ctx: PreviewCtx = {
       env,
       view,
@@ -672,7 +683,11 @@ function renderPreview(
       reducedMotion: view.reducedMotion === true,
     }
     return buildPreview(ctx)
-  })
+  }
+  // shortcut: bypass the preview memo for live HTML embeds until opencode#74886 ships; the host
+  // hides a memoized ui.embed on the first click when its cached subtree skips re-registering it.
+  if (entry?.kind === "html" && entry.embedId !== undefined) return build()
+  return view.Memo(key, version, build)
 }
 
 export function renderPreviewPanel(env: Env, view: any, props: any): any {

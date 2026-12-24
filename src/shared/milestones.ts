@@ -6,14 +6,14 @@ export type MilestoneKind = Exclude<EventKind, "inject"> | "longest" | "growth"
 /** Most important first: the chart shows one glyph and folds the rest into its title. */
 export const MILESTONE_PRIORITY: Record<MilestoneKind, number> = {
   error: 0,
-  compaction: 1,
-  ask: 2,
-  spawn: 3,
-  agent: 4,
-  model: 5,
-  skill: 6,
-  longest: 7,
-  growth: 8,
+  ask: 1,
+  spawn: 2,
+  agent: 3,
+  model: 4,
+  skill: 5,
+  longest: 6,
+  growth: 7,
+  compaction: 8,
 }
 
 export interface MilestoneFlag {

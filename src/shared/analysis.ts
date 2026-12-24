@@ -166,7 +166,7 @@ export interface IngestResponse {
   readonly revision: number
 }
 
-export type AnalysisPart = "core" | "steps" | "tokenSteps" | "stepTiming"
+export type AnalysisPart = "core" | "patch" | "messageIds" | "steps" | "tokenSteps" | "stepTiming"
 
 export interface AnalysisRequest {
   readonly sessionID: string

@@ -99,6 +99,18 @@ interface AnalysisCache {
   readonly commandOutputs: ReadonlyMap<string, string>
 }
 
+type AnalysisPartName = "messageIds" | "steps" | "tokenSteps" | "stepTiming"
+
+/** Arrays needed to finish an in-flight chunked analyze after the session advances. */
+interface AnalysisChunkSnapshot {
+  readonly key: string
+  readonly revision: number
+  readonly priceVersion: number
+  /** Message objects the snapshot was built from, so patches start at the first changed message. */
+  readonly messages: readonly SessionMessageInfo[]
+  readonly parts: Readonly<Record<AnalysisPartName, readonly unknown[]>>
+}
+
 interface BrowserCacheEntry {
   readonly key: string
   readonly groups: BrowserGroup[]
@@ -117,6 +129,7 @@ interface StoredSession {
   revision: number
   analysis?: AnalysisCache
   analysisPending?: { readonly key: string; readonly promise: Promise<AnalysisCache> }
+  analysisSnapshots?: Map<string, AnalysisChunkSnapshot>
   /** True once the transcript came from the host SQLite reader (or was intentionally left empty). */
   transcriptLoaded?: boolean
   readonly browser: Map<string, BrowserCacheEntry>
@@ -129,6 +142,8 @@ const SESSION_LIMIT = 256
 const BROWSER_LIMIT = 4
 const BRIEF_LIMIT = 64
 const TAIL_IDS = 500
+const ANALYSIS_SNAPSHOT_LIMIT = 3
+const ANALYSIS_PATCH_OVERLAP = 2
 
 function tailIdsOf(messages: readonly SessionMessageInfo[]): string[] {
   return messages.slice(-TAIL_IDS).map((message) => (message as { readonly id: string }).id)
@@ -152,6 +167,41 @@ function compactOverviewPayload(payload: SessionAnalysisPayload): SessionAnalysi
 
 function jsonSafe<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T
+}
+
+/** Key fields shared by snapshots whose arrays can be patched incrementally. */
+function analysisInputsKeyOf(key: string): string {
+  return key.slice(key.indexOf("|"))
+}
+
+function analysisPatchFrom(boundary: number, oldLength: number, newLength: number): number {
+  if (oldLength > newLength) return -1
+  return Math.max(0, Math.min(boundary, oldLength) - ANALYSIS_PATCH_OVERLAP)
+}
+
+/** First message index whose object changed since the snapshot (or the old length for appends). */
+function firstChangedMessageOf(snapshot: AnalysisChunkSnapshot, messages: readonly SessionMessageInfo[]): number {
+  const limit = Math.min(snapshot.messages.length, messages.length)
+  let at = 0
+  while (at < limit && snapshot.messages[at] === messages[at]) at += 1
+  return at
+}
+
+/** First row backed by a message at or after `changedAt`; rows are ordered like `messageIds`. */
+function changedRowFrom(
+  rows: readonly unknown[],
+  positions: ReadonlyMap<string, number>,
+  changedAt: number,
+): number {
+  let low = 0
+  let high = rows.length
+  while (low < high) {
+    const mid = (low + high) >> 1
+    const id = (rows[mid] as { readonly id: string }).id
+    if ((positions.get(id) as number) >= changedAt) high = mid
+    else low = mid + 1
+  }
+  return low
 }
 
 function headersKeyOf(versions: readonly HeaderSummary[]): string {
@@ -288,6 +338,7 @@ export function createAnalysisStore(deps: AnalysisDeps) {
       session.messages = []
       session.indexById.clear()
       session.browser.clear()
+      session.analysisSnapshots = undefined
       session.turnTotal = undefined
       session.revision += 1
     }
@@ -412,6 +463,27 @@ export function createAnalysisStore(deps: AnalysisDeps) {
       toolScan: jsonSafe(toolScan),
       commandOutputs: new Map(rawScan.commands.map((command) => [command.id, command.output])),
     }
+    let snapshots = session.analysisSnapshots
+    if (snapshots === undefined) {
+      snapshots = new Map()
+      session.analysisSnapshots = snapshots
+    }
+    snapshots.delete(cache.key)
+    snapshots.set(cache.key, {
+      key: cache.key,
+      revision: cache.payload.revision,
+      priceVersion: cache.payload.priceVersion,
+      messages: messages.slice(),
+      parts: {
+        messageIds: cache.payload.messageIds,
+        steps: cache.payload.steps,
+        tokenSteps: cache.payload.tokenSteps,
+        stepTiming: cache.payload.stepTiming,
+      },
+    })
+    if (snapshots.size > ANALYSIS_SNAPSHOT_LIMIT) {
+      snapshots.delete(snapshots.keys().next().value as string)
+    }
     session.analysis = cache
     return cache
   }
@@ -441,6 +513,7 @@ export function createAnalysisStore(deps: AnalysisDeps) {
       session.indexById.set((session.messages[index] as { readonly id: string }).id, index)
     }
     session.analysis = undefined
+    session.analysisSnapshots = undefined
     session.browser.clear()
     session.briefs.clear()
     session.recentToolScan = undefined
@@ -528,26 +601,87 @@ export function createAnalysisStore(deps: AnalysisDeps) {
     return entry
   }
 
+  const staleAnalysisOf = (cache: AnalysisCache): SessionAnalysisPayload =>
+    ({
+      chunked: true,
+      stale: true,
+      key: cache.key,
+      revision: cache.payload.revision,
+      priceVersion: cache.payload.priceVersion,
+    }) as unknown as SessionAnalysisPayload
+
   const analyze = async (input: AnalysisRequest): Promise<SessionAnalysisPayload> => {
     const session = sessionOf(input.sessionID)
+    const part = input.part
+    const snapshotPart: AnalysisPartName | undefined =
+      part === "messageIds" || part === "steps" || part === "tokenSteps" || part === "stepTiming" ? part : undefined
+    if (input.key !== undefined && snapshotPart !== undefined) {
+      // Keep an in-flight chunk transfer on the snapshot its core was built from, even while a
+      // running session advances and triggers newer analyses.
+      const snapshot = session.analysisSnapshots?.get(input.key)
+      if (snapshot !== undefined) {
+        const chunk = chunkRows(snapshot.key, snapshot.revision, snapshotPart, snapshot.parts[snapshotPart], input.offset, input.limit, 1024)
+        return { ...chunk, priceVersion: snapshot.priceVersion } as unknown as SessionAnalysisPayload
+      }
+    }
     if (typeof input.workspace === "string") session.workspace = input.workspace
     const children = costChildren(input.children)
     session.children = children
     session.childrenKey = costChildrenKey(children)
     const cache = await ensureAnalysis(session)
     const payload = cache.payload
-    if (input.part === undefined) return payload
-    // RPC outputs are untyped at the boundary; the GUI narrows chunks by the `chunked` marker.
-    if (input.key !== undefined && input.key !== cache.key) {
-      return { chunked: true, stale: true, key: cache.key, revision: payload.revision, priceVersion: payload.priceVersion } as unknown as SessionAnalysisPayload
+    if (part === "patch") {
+      const base = input.key === undefined ? undefined : session.analysisSnapshots?.get(input.key)
+      if (base !== undefined && analysisInputsKeyOf(base.key) === analysisInputsKeyOf(cache.key)) {
+        const changedAt = firstChangedMessageOf(base, session.messages)
+        const positions = new Map<string, number>()
+        for (let index = 0; index < base.parts.messageIds.length; index++) {
+          positions.set(base.parts.messageIds[index] as string, index)
+        }
+        const ranges = {
+          messageIds: analysisPatchFrom(changedAt, base.parts.messageIds.length, payload.messageIds.length),
+          steps: analysisPatchFrom(
+            changedRowFrom(base.parts.steps, positions, changedAt),
+            base.parts.steps.length,
+            payload.steps.length,
+          ),
+          tokenSteps: analysisPatchFrom(
+            changedRowFrom(base.parts.tokenSteps, positions, changedAt),
+            base.parts.tokenSteps.length,
+            payload.tokenSteps.length,
+          ),
+          stepTiming: analysisPatchFrom(
+            changedRowFrom(base.parts.stepTiming, positions, changedAt),
+            base.parts.stepTiming.length,
+            payload.stepTiming.length,
+          ),
+        }
+        if (Math.min(ranges.messageIds, ranges.steps, ranges.tokenSteps, ranges.stepTiming) >= 0) {
+          return {
+            ...payload,
+            messageIds: [],
+            steps: [],
+            tokenSteps: [],
+            stepTiming: [],
+            chunked: true,
+            patch: true,
+            key: cache.key,
+            ranges,
+          } as unknown as SessionAnalysisPayload
+        }
+      }
+      return staleAnalysisOf(cache)
     }
-    if (input.part === "core") {
+    if (part === undefined) return payload
+    // RPC outputs are untyped at the boundary; the GUI narrows chunks by the `chunked` marker.
+    if (input.key !== undefined && input.key !== cache.key) return staleAnalysisOf(cache)
+    if (part === "core") {
       return { ...payload, steps: [], tokenSteps: [], stepTiming: [], chunked: true, key: cache.key } as unknown as SessionAnalysisPayload
     }
     const source: readonly unknown[] | undefined =
-      input.part === "steps" ? payload.steps : input.part === "tokenSteps" ? payload.tokenSteps : input.part === "stepTiming" ? payload.stepTiming : undefined
+      part === "steps" ? payload.steps : part === "tokenSteps" ? payload.tokenSteps : part === "stepTiming" ? payload.stepTiming : part === "messageIds" ? payload.messageIds : undefined
     if (source === undefined) return payload
-    const chunk = chunkRows(cache.key, payload.revision, input.part, source, input.offset, input.limit, 1024)
+    const chunk = chunkRows(cache.key, payload.revision, part, source, input.offset, input.limit, 1024)
     return { ...chunk, priceVersion: payload.priceVersion } as unknown as SessionAnalysisPayload
   }
 

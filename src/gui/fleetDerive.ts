@@ -82,6 +82,11 @@ export interface FleetDragState {
   readonly rowId?: string
 }
 
+export interface FleetScrollDragState {
+  readonly key: string
+  readonly offset: number
+}
+
 export interface FleetSessionCache {
   huesForest?: FleetForest
   hues?: ReadonlyMap<string, string>
@@ -104,8 +109,12 @@ export interface FleetSessionCache {
   categoriesLast?: { readonly heads: ReadonlyMap<string, FleetHead>; readonly value: readonly Category[] }
   inspector: FleetInspectorUiState
   drag?: FleetDragState
+  scrollDrag?: FleetScrollDragState
+  treePress?: { readonly id: string; readonly x: number; readonly y: number }
   lastFocus?: string
   timelineFitKey?: string
+  treeLeft?: number
+  treeTop?: number
   idleNow?: number
 }
 
